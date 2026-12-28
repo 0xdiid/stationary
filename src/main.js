@@ -1,9 +1,9 @@
 import { Net, dist } from './net.js'
 import { MAPS, CATS } from './maps.js'
-import { Game, prepare, hash, clock, cap, fmtDist, cardInfo, isTime, bonus, CARDS, LEVELS, poiName } from './game.js'
+import { Game, prepare, hash, clock, cap, fmtDist, cardInfo, isTime, CARDS, LEVELS, poiName } from './game.js'
 import { Zone, CLUES } from './zone.js'
 import { botDecide, botStep, zoneStep } from './bot.js'
-import { Board, SPLIT } from './map.js'
+import { Board, SPLIT, DUSK } from './map.js'
 import { TUTORIAL, STEPS, stepOf } from './tutorial.js'
 
 const $ = (q) => document.querySelector(q)
@@ -14,7 +14,7 @@ const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem('s
 
 const board = new Board('map')
 window.stationary = { board, get g() { return S.g }, get S() { return S } } // console access, handy for bug reports
-const S = { screen: 'home', map: store.get('map', 'ch'), level: store.get('level', 'normal'), tab: 'ask', sel: -1, q: null, target: undefined, run: false, speed: 1, g: null, z: null }
+const S = { screen: 'home', map: store.get('map', 'ch'), level: store.get('level', 'normal'), sel: -1, q: null, target: undefined, future: null, drawer: null, last: {}, memo: new Map(), run: false, speed: 1, g: null, z: null }
 
 // ---------- loading ----------
 
@@ -57,7 +57,7 @@ async function start({ map, level, seed, hider, spot, daily, challenge, tutorial
 }
 function enter(g) {
   resetBoard()
-  Object.assign(S, { g, screen: g.human ? 'watch' : 'play', tab: 'ask', sel: -1, q: null, target: undefined, pick: null, run: g.human, z: null, par: null, cat: null, started: false })
+  Object.assign(S, { g, screen: g.human ? 'watch' : 'play', sel: -1, q: null, target: undefined, future: null, drawer: null, clue: null, pick: null, run: g.human, hold: false, z: null, par: null, started: false, shown: null })
   board.dusk(g.cand, null)
   drawAll()
   render()
@@ -69,11 +69,22 @@ function goHome() {
   save()
   if (guided()) store.set('taught', true)
   resetBoard()
-  Object.assign(S, { screen: 'home', g: null, z: null, run: false, busy: null, q: null, pick: null })
-  if (board.net) board.dusk(new Uint8Array(board.net.n).fill(1), null)
+  Object.assign(S, { screen: 'home', g: null, z: null, run: false, busy: null, q: null, sel: -1, drawer: null, pick: null })
   history.replaceState(null, '', location.pathname)
   render()
-  board.peek(MAPS[S.map])
+  showMap()
+}
+/** Light up the chosen map behind the first screen. */
+async function showMap() {
+  const id = S.map
+  board.peek(MAPS[id])
+  const w = await loadWorld(id).catch(() => null)
+  await board.ready
+  if (!w || S.screen !== 'home' || S.busy || S.map !== id) return
+  if (board.net !== w.net) board.load(w.net)
+  S.w = w
+  hideMarks()
+  board.fitStations(w.hideable)
 }
 function save() { if (S.g && !guided() && S.screen !== 'over' && S.g.phase !== 'over') store.set('save', { game: S.g.save(), opts: S.opts }) }
 async function resume() {
@@ -99,9 +110,8 @@ async function openLink() {
   S.map = map
   S.screen = 'home'
   S.invite = { map, level, seed, hider, spot, challenge: true }
-  board.dusk(new Uint8Array(w.net.n).fill(1), null)
-  board.peek(MAPS[map])
   render()
+  showMap()
   return true
 }
 
@@ -134,8 +144,8 @@ function onEvents(ev) {
     if (e.type === 'over') return over()
   }
   if (g.human) S.think = true
-  if (ev.some((e) => e.type === 'arrive') && !g.plan.length) { S.run = g.human; S.sel = -1; if (!g.human) S.tab = 'travel' }
-  if (ev.some((e) => ['missed', 'ticket', 'doors'].includes(e.type)) && !g.human) { S.run = false; S.tab = 'travel' }
+  if (ev.some((e) => e.type === 'arrive') && !g.plan.length) { S.run = g.human; S.sel = -1 }
+  if (ev.some((e) => ['missed', 'ticket', 'doors'].includes(e.type)) && !g.human) S.run = false
   drawAll()
   render()
   save()
@@ -161,6 +171,8 @@ function live() {
   if (c) c.textContent = clock(t)
   const b = $('#day i')
   if (b) b.style.width = `${Math.min(100, ((t - g.cfg.seekAt) / (g.cfg.deadline - g.cfg.seekAt)) * 100)}%`
+  $('#frame').style.setProperty('--wait', S.z ? 0 : Math.max(0, Math.min(1, (g.replyAt - g.t) / (g.cfg.reply * 60))))
+  if (S.run && S.screen === 'play') board.follow(p.lon, p.lat)
   if (g.ride) {
     const n = g.ride.calls[p.i + 1], el = $('#next')
     if (el && n) el.textContent = `${clock(n.arr + g.ride.delay)} ${g.net.names[n.s]}`
@@ -186,13 +198,82 @@ function drawAll() {
   preview()
 }
 function preview() {
-  const g = S.g, q = S.q
-  board.tint(null)
-  if (!q || S.screen !== 'play') return board.hint(S.sel >= 0 ? { points: [[g.net.names[S.sel], g.net.lat[S.sel], g.net.lon[S.sel]]] } : null)
-  board.hint(shapeOf(q, S.target, g.pos(), g))
-  if (g.level !== 'hard' && !q.off && q.cat !== 'photo' && (q.cat !== 'whatif' || S.target !== undefined)) board.tint([...ordered(g.split(q, S.target))].map(([a, l], i) => [colourOf(a, i), l]))
+  const g = S.g, q = S.q, at = g.pos()
+  if (S.screen === 'watch') return foretell()
+  if (!q || S.screen !== 'play') { board.tint(null); board.handle(null); return board.hint(S.sel >= 0 ? { points: [[g.net.names[S.sel], g.net.lat[S.sel], g.net.lon[S.sel]]] } : null) }
+  board.hint(shapeOf(q, S.target, at, g))
+  if (q.cat === 'radar') board.handle({ ...at, r: +q.key }, (ll, end) => { setRadius(ll); if (end) preview() })
+  else if (q.cat === 'whatif') board.handle({ lat: g.net.lat[S.target], lon: g.net.lon[S.target] }, (ll, end) => { setTarget(board.nearest(ll)); if (end) preview() })
+  else board.handle(null)
+  paint()
 }
-const colourOf = (a, i) => (a === 'Out of range' ? '#9fb0cc' : SPLIT[i % SPLIT.length])
+/** Colour the map by answer, or let dusk fall on all but the answer being held. */
+function paint() {
+  const out = outcomes(S.g)
+  board.tint(!out ? null : S.future === null ? out.map((o) => [o.c, o.l]) : [[DUSK, out.flatMap((o, i) => (i === S.future ? [] : o.l))]])
+}
+/** While hiding: show what the honest answer would give away. */
+function foretell() {
+  const g = S.g, p = g.pending
+  board.hint(p?.stage === 'answer' ? shapeOf(p.q, p.target, g.pos(), g) : null)
+  const m = p?.stage === 'answer' && p.q.cat !== 'photo' && g.split(p.q, p.target)
+  board.tint(m ? [[DUSK, [...m].flatMap(([a, l]) => (a === p.truth ? [] : l))]] : null)
+}
+function hold(i) {
+  if (S.future === i) return
+  S.future = i
+  document.querySelectorAll('.balance button').forEach((b, k) => b.setAttribute('aria-pressed', k === i))
+  const out = S.z ? clueOutcomes() : outcomes(S.g), n = S.z ? S.z.count() : S.g.count(), el = $('#count')
+  S.rolling = null
+  if (el) { el.textContent = i === null ? n : out[i].n; el.classList.toggle('maybe', i !== null) }
+  S.z ? drawZone() : paint()
+}
+
+// ---------- questions on the map ----------
+
+function setQuestion(q, target) {
+  if (!q || S.q?.id === q.id && S.target === target) return
+  Object.assign(S, { q, target, future: null })
+  S.last[q.cat] = q.key
+  chime([900], 0.05, 0.05)
+  preview()
+  render()
+}
+function setRadius({ lng, lat }) {
+  const at = S.g.pos(), d = Math.max(50, dist(at.lat, at.lon, lat, lng)), off = (q) => Math.abs(Math.log(q.key / d))
+  setQuestion(variants(S.g, 'radar').reduce((a, b) => (off(b) < off(a) ? b : a)))
+}
+function setTarget(s) { if (s !== S.g.at) setQuestion(S.q, s) }
+/** A tap on open map reshapes the question in hand. */
+function tapMap(ll) {
+  if (S.screen !== 'play' || !['radar', 'whatif'].includes(S.q?.cat)) return false
+  S.q.cat === 'radar' ? setRadius(ll) : setTarget(board.nearest(ll))
+  return true
+}
+function lever(cat) {
+  const g = S.g
+  if (S.q?.cat === cat) return drop()
+  const all = variants(g, cat), most = (x) => Math.max(...(outcomes(g, x) || [{ n: Math.abs(all.indexOf(x) - all.length / 2) }]).map((o) => o.n))
+  const q = all.find((x) => x.key === S.last[cat]) || all.reduce((a, b) => (most(b) < most(a) ? b : a)), here = g.list()
+  if (!S.q) S.hold = S.run
+  Object.assign(S, { run: false, sel: -1, legs: null, drawer: null, future: null, q: null })
+  let target
+  if (cat === 'whatif') { // start from the station nearest the middle of what is left
+    const c = here.reduce((a, s) => [a[0] + g.net.lat[s] / here.length, a[1] + g.net.lon[s] / here.length], [0, 0]), far = (s) => dist(g.net.lat[s], g.net.lon[s], ...c)
+    target = g.w.hideable.filter((s) => s !== g.at).reduce((a, b) => (far(b) < far(a) ? b : a))
+  }
+  setQuestion(q, target)
+  drawAll()
+  board.reveal([...here, ...(g.at >= 0 ? [g.at] : [])], 13)
+  preview()
+}
+/** Put the question down and carry on with whatever was moving. */
+function drop() {
+  Object.assign(S, { q: null, target: undefined, future: null, run: S.hold && S.g.nextEvent() !== null, hold: false })
+  drawAll()
+  render()
+}
+
 const ordered = (m) => new Map([...m].sort((a, b) => ['No', 'Colder', 'Further', 'Out of range'].includes(a[0]) - ['No', 'Colder', 'Further', 'Out of range'].includes(b[0]) || b[1].length - a[1].length))
 function shapeOf(q, target, at, g) {
   const { net } = g, st = (s) => ({ lat: net.lat[s], lon: net.lon[s] })
@@ -207,15 +288,15 @@ function shapeOf(q, target, at, g) {
 // ---------- small pieces ----------
 
 let audio
-function chime(notes) {
+function chime(notes, len = 0.7, vol = 0.11) {
   if (store.get('mute', false)) return
   try {
     audio ||= new AudioContext()
     notes.forEach((f, i) => {
       const o = audio.createOscillator(), v = audio.createGain(), t = audio.currentTime + i * 0.16
       o.frequency.value = f; o.type = 'triangle'
-      v.gain.setValueAtTime(0, t); v.gain.linearRampToValueAtTime(0.11, t + 0.02); v.gain.exponentialRampToValueAtTime(0.001, t + 0.7)
-      o.connect(v).connect(audio.destination); o.start(t); o.stop(t + 0.75)
+      v.gain.setValueAtTime(0, t); v.gain.linearRampToValueAtTime(vol, t + Math.min(0.02, len / 3)); v.gain.exponentialRampToValueAtTime(0.001, t + len)
+      o.connect(v).connect(audio.destination); o.start(t); o.stop(t + len + 0.05)
     })
   } catch { /* no audio, no problem */ }
 }
@@ -228,39 +309,67 @@ function toast(title, text = '', kind = '') {
   while ($('#toasts').children.length > 3) $('#toasts').firstChild.remove()
   setTimeout(() => el.remove(), 5200)
 }
+/** The answer, big enough to feel. */
+function reveal(word, sub, colour = '#ffb81c') {
+  const el = $('#reveal')
+  el.innerHTML = `<div style="--c:${colour}"><b>${esc(word)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</div>`
+  clearTimeout(S.revealing)
+  S.revealing = setTimeout(() => { el.innerHTML = '' }, 1700)
+}
+/** Cards fly from the button that paid them to the hider's hand. */
+function deal(n, from) {
+  const to = $('#hand')?.getBoundingClientRect()
+  if (!from || !to || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  for (let i = 0; i < n; i++) {
+    const c = document.createElement('i')
+    c.className = 'card-back'
+    document.body.append(c)
+    c.animate([{ transform: `translate(${from.x + from.width / 2}px, ${from.y}px) rotate(0)` }, { transform: `translate(${to.x + to.width / 2}px, ${to.y + 8}px) rotate(${340 + i * 40}deg) scale(.5)` }], { duration: 650, delay: i * 90, easing: 'cubic-bezier(.5,-.2,.4,1)', fill: 'both' }).onfinish = () => c.remove()
+  }
+}
 function dialog(html) { const d = $('#dialog'); d.innerHTML = html; if (!d.open) d.showModal() }
 
 const btn = (act, label, cls = '', extra = '') => `<button type="button" data-act="${act}" class="${cls}" ${extra}>${label}</button>`
-const holes = (n) => `<span class="holes" aria-hidden="true">${'<i></i>'.repeat(Math.min(n, 8))}</span>`
-const ticket = (q) => `<button type="button" class="ticket cat-${q.cat} ${S.q?.id === q.id ? 'on' : ''}" data-act="q" data-id="${esc(q.id)}" ${q.off ? `aria-disabled="true" title="${esc(q.off)}"` : ''} aria-label="${esc(q.title)}, gives the hider ${plural(q.draw, 'card')}"><span>${esc(q.title)}</span>${holes(q.draw)}</button>`
-const chip = (label, cls = '') => `<span class="chip ${cls}">${esc(label)}</span>`
-
 function lineTag(net, t) {
   const [label, color, kind] = net.route(t)
   return `<b class="line k${kind}" ${/^[0-9a-f]{6}$/i.test(color) ? `style="--c:#${color}"` : ''}>${esc(label)}</b>`
 }
-function factRows(g, s) {
+function facts(g, s) {
   const { w, net } = g, f = w.facts, u = g.cfg.unit, r = []
   for (const k in w.d.adm) r.push([cap(k), w.d.adm[k][s]])
   if (f.elev) r.push(['Altitude', `${f.elev[s]} m`])
   if (f.temp) r.push(['July high', `${f.temp[s]}°C`], ['July rain', `${f.rain[s]} mm`])
   for (const k of ['coast', 'lake', 'border']) if (f[k]) r.push([{ coast: 'To the sea', lake: 'To a lake', border: 'To the border' }[k], fmtDist(f[k][s], u)])
   r.push(['Trains a day', net.departures[s]])
-  return `<details class="more" ${S.facts ? 'open' : ''}><summary>Station facts</summary><dl class="facts">${r.map(([a, b]) => `<div><dt>${esc(a)}</dt><dd>${esc(b)}</dd></div>`).join('')}</dl></details>`
+  return `<details class="more" ${S.facts ? 'open' : ''}><summary>Facts</summary><dl class="facts">${r.map(([a, b]) => `<div><dt>${esc(a)}</dt><dd>${esc(b)}</dd></div>`).join('')}</dl></details>`
 }
 
 // ---------- screens ----------
 
+const icon = (d) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`
+const ICON = {
+  help: icon('M8.500 9a3.500 3.500 0 1 1 5 3.200c-1 .5-1.500 1.100-1.500 2.300M12 18.500v.01'), close: icon('M6 6l12 12M18 6L6 18'), log: icon('M5 6h14M5 12h14M5 18h9'),
+  board: icon('M4 5h16v14H4zM4 10h16M4 14.500h16'), pause: icon('M8.500 6v12M15.500 6v12'), play: icon('M8 5.500l10 6.500-10 6.500z'), skip: icon('M5 6l7 6-7 6zM13 6l7 6-7 6z'),
+  radar: icon('M12 12h.01M8.500 15.500a5 5 0 1 1 7 0M5.300 18.700a9.500 9.500 0 1 1 13.400 0'), thermo: icon('M10 13.500V5a2 2 0 1 1 4 0v8.500a4 4 0 1 1-4 0zM12 9v7'),
+  whatif: icon('M6 21V4M6 4.500h12l-3 4 3 4H6'), match: icon('M9 17a5 5 0 1 1 0-10 5 5 0 0 1 0 10zM15 17a5 5 0 1 1 0-10 5 5 0 0 1 0 10z'), measure: icon('M4 20l5-9 3.500 5L16 8l4.500 12zM16 4v.01'),
+  reach: icon('M12 21a8 8 0 1 1 0-16 8 8 0 0 1 0 16zM12 9v4l2.500 2M9.500 2.500h5'), tentacle: icon('M12 12L5 5M12 12l8-4M12 12l5 8M12 12l-7 5M12 12h.01'), photo: icon('M4 8h4l1.500-2.500h5L16 8h4v11H4zM12 16.500a3.200 3.200 0 1 1 0-6.400 3.200 3.200 0 0 1 0 6.400z'),
+  street: icon('M6 19l6-14 6 14M8.200 14h7.600'), place: icon('M12 21s6.500-6 6.500-11a6.500 6.500 0 1 0-13 0c0 5 6.500 11 6.500 11zM12 10h.01'),
+}
+ICON.warm = ICON.thermo; ICON.near = ICON.radar
+const tool = (act, label, svg, id = '') => btn(act, svg, 'icon', `aria-label="${label}" title="${label}" ${id && `data-id="${id}"`}`)
+
 function render() {
-  const focus = document.activeElement?.dataset?.act ? [document.activeElement.dataset.act, document.activeElement.dataset.id] : null
-  const scroll = $('#scroll')?.scrollTop || 0, view = S.screen + S.tab
+  const at = document.activeElement?.dataset, focus = at?.act && [at.act, at.id], scroll = $('#drawer .scroll')?.scrollTop || 0
   document.body.dataset.screen = S.screen
-  const html = S.busy ? `<div class="pad"><h2>${esc(S.busy)}</h2><div class="load"></div></div>`
-    : { home, play, watch, over: overView, spot: spotView, hide: hideView, zone: zoneView }[S.screen]()
-  $('#panel').innerHTML = html
-  hud()
-  if (S.view === view && $('#scroll')) $('#scroll').scrollTop = scroll
-  S.view = view
+  const T = S.busy ? { key: 'busy', html: `<p class="ask">${esc(S.busy)}</p><div class="load"></div>` } : { home: homeTray, play: playTray, watch: watchTray, over: overTray, spot: spotTray, hide: hideTray, zone: zoneTray }[S.screen]()
+  const tray = $('#tray'), key = T.html ? S.screen + T.key : ''
+  tray.className = `${T.cls || ''} ${key && key !== S.trayKey ? 'in' : ''}`
+  tray.innerHTML = T.html
+  S.trayKey = key
+  const track = tray.querySelector('.track'), set = track?.querySelector('[aria-checked=true]')
+  if (set) track.scrollLeft = set.offsetLeft - track.offsetLeft - (track.clientWidth - set.offsetWidth) / 2
+  $('#plate').innerHTML = S.busy ? '<h1>Stationary</h1>' : plate()
+  levers(); hud(); pins(); drawer(scroll)
   if (focus) $(`[data-act="${focus[0]}"]${focus[1] ? `[data-id="${CSS.escape(focus[1])}"]` : ''}`)?.focus({ preventScroll: true })
   tip()
 }
@@ -268,151 +377,179 @@ function render() {
 function tip() {
   const el = $('#tip'), n = guided() && ['play', 'zone'].includes(S.screen) ? stepOf(S) : -1, s = STEPS[n]
   board.marker('aim')
+  document.querySelectorAll('.aim').forEach((x) => x.classList.remove('aim'))
   el.hidden = !s
   if (!s) return
-  el.innerHTML = `<p>${s.text}</p><div class="row"><small>${n + 1} of ${STEPS.length}</small>${n ? '' : btn('begin', 'Start', 'primary')}${btn('home', 'Skip tutorial', 'link')}</div>`
-  const t = aimed(s)
-  t?.classList.add('aim')
-  if (t?.closest('#scroll')) t.scrollIntoView({ block: 'nearest' })
+  el.innerHTML = `<p>${s.text}</p><div class="row"><progress max="${STEPS.length}" value="${n + 1}" aria-label="Tutorial progress"></progress>${n ? '' : btn('begin', 'Start', 'primary')}${btn('home', 'Skip tutorial', 'link')}</div>`
+  aimed(s)?.classList.add('aim')
   if (s.map === 'hider') board.marker('aim', 'aim', S.g.net.lat[S.g.hider], S.g.net.lon[S.g.hider])
 }
 const aimed = (s) => s.aim.map($).find(Boolean)
 /** In the tutorial only the control being taught responds. */
-const allowed = (b) => { const s = guided() && !$('#dialog').open && STEPS[stepOf(S)]; return !s || b === aimed(s) || ['home', 'mute', 'help'].includes(b.dataset.act) }
+const allowed = (b) => { const s = guided() && !$('#dialog').open && STEPS[stepOf(S)]; return !s || b === aimed(s) || ['home', 'mute', 'help', 'future'].includes(b.dataset.act) }
 
-const icon = (d) => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`
-const ICON = { on: icon('M4 9.5v5h3.5L12 18.500V5.500L7.500 9.500zM15.500 9a4.500 4.500 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11'), off: icon('M4 9.5v5h3.5L12 18.500V5.500L7.500 9.500zM16 9.500l5 5M21 9.500l-5 5'), help: icon('M8.500 9a3.500 3.500 0 1 1 5 3.200c-1 .5-1.500 1.100-1.500 2.300M12 18.500v.01'), close: icon('M6 6l12 12M18 6L6 18') }
-const tool = (act, label, svg) => btn(act, svg, '', `aria-label="${label}" title="${label}"`)
+// The lever frame keeps its elements between renders so that levers slide instead of jumping.
+function levers() {
+  const g = S.g, el = $('#frame'), key = !g || S.busy ? '' : S.screen === 'play' && !g.curse.puzzle ? 'play' : S.screen === 'zone' && !g.human ? 'zone' : ''
+  el.hidden = !key
+  if (!key) return
+  const menu = key === 'play' && g.menu()
+  const list = key === 'play'
+    ? Object.keys(CATS).map((c) => ({ act: 'lever', id: c, name: CATS[c], cls: 'cat-' + c, on: S.q?.cat === c, off: menu.some((q) => q.cat === c && !q.na) ? '' : c === 'thermo' ? `Travel ${fmtDist(g.cfg.thermo, g.cfg.unit)} first` : 'Nothing near enough' }))
+    : Object.entries(CLUES).filter(([k]) => k !== 'photo' || g.cfg.aerial.close !== undefined).map(([k, [, m]], i) => ({ act: 'clue', id: k, name: `${{ warm: 'Warmer', near: '150 m', place: 'Next to', street: 'Letter', photo: 'Photo' }[k]}`, cls: 'cat-' + ['thermo', 'radar', 'match', 'measure', 'photo'][i], on: S.clue === k, off: S.z.can(k) ? '' : 'Walk 60 m first' }))
+  if (el.dataset.key !== key + list.length) {
+    el.dataset.key = key + list.length
+    el.innerHTML = '<i id="busy"></i>' + list.map((x, i) => `<button type="button" class="lever ${x.cls}" data-act="${x.act}" data-id="${x.id}" style="--i:${i}"><span class="slot"><span class="grip-handle">${ICON[x.id]}</span></span><b>${x.name}</b></button>`).join('')
+  }
+  for (const x of list) {
+    const b = el.querySelector(`[data-id=${x.id}]`)
+    b.classList.toggle('on', !!x.on)
+    b.setAttribute('aria-pressed', !!x.on)
+    b.setAttribute('aria-disabled', !!x.off)
+    b.title = x.off
+  }
+}
+
 function hud() {
   const h = $('#hud'), g = S.g
   h.hidden = !g || !['play', 'watch', 'zone'].includes(S.screen)
-  if (h.hidden) return
-  const n = S.z ? S.z.count() : g.count()
-  h.innerHTML = `<div class="time"><b id="clock">${clock(g.t + (S.z?.minutes || 0) * 60)}</b><div id="day" title="The hider wins at ${clock(g.cfg.deadline)}"><i></i></div><small>until ${clock(g.cfg.deadline)}</small></div>
-    <div class="left"><b>${n}</b><small>${S.z ? 'spots' : n === 1 ? 'station' : 'stations'} left</small></div>
-    <div class="tools">${tool('mute', store.get('mute', false) ? 'Turn sound on' : 'Mute', store.get('mute', false) ? ICON.off : ICON.on)}${tool('help', 'Rules', ICON.help)}${tool('home', 'Leave', ICON.close)}</div>`
+  if (h.hidden) { S.shown = null; return }
+  const n = S.z ? S.z.count() : g.count(), hand = g.hand.length
+  h.innerHTML = `<div class="time"><b id="clock">${clock(g.t + (S.z?.minutes || 0) * 60)}</b><div id="day" title="The hider wins at ${clock(g.cfg.deadline)}"><i></i></div></div>
+    <div class="left" title="${S.z ? 'Corners' : 'Stations'} left"><b id="count">${S.shown ?? n}</b><small>left</small></div>
+    <div id="hand" title="${plural(hand, 'card')} in the hider’s hand" aria-label="${plural(hand, 'card')} in the hider’s hand">${'<i></i>'.repeat(hand)}</div>
+    <div class="tools">${tool('drawer', 'Notes', ICON.log, 'log')}${tool('help', 'Rules', ICON.help)}${tool('home', 'Leave', ICON.close)}</div>`
+  roll(n)
   live()
 }
-
-function home() {
-  const m = MAPS[S.map], saved = store.get('save'), best = store.get('best', {})[S.map + S.level], daily = store.get('daily', {})[today() + S.map], taught = store.get('taught', false)
-  if (S.invite) {
-    const i = S.invite
-    return `<div class="pad"><h1>Stationary</h1><p class="lede">A friend is hiding from you in ${esc(MAPS[i.map].name)}.</p><div class="row">${btn('invite', 'Find them', 'primary big')}${btn('noinvite', 'Not now', 'big')}</div><div class="row links">${btn('tutorial', 'Tutorial', 'link')}</div></div>`
+/** Run the counter down to n instead of snapping. */
+function roll(n) {
+  const from = S.shown ?? n, t0 = performance.now(), token = (S.rolling = {})
+  S.shown = n
+  if (from === n) return
+  const step = (now) => {
+    const k = Math.min(1, Math.max(0, (now - t0) / 800)), el = $('#count')
+    if (S.rolling !== token || !el) return
+    el.textContent = Math.round(from + (n - from) * (1 - (1 - k) ** 3))
+    if (k < 1) requestAnimationFrame(step)
   }
-  return `<div class="pad" id="scroll">
-    <h1>Stationary</h1>
-    <p class="lede">Hide and seek on real trains.</p>
-    ${taught ? '' : btn('tutorial', 'Learn to play in 1 minute', 'primary big')}
-    ${saved ? `<button type="button" class="big ${taught ? 'primary' : ''}" data-act="resume"><b>Resume ${esc(MAPS[saved.game.map].name)}</b></button>` : ''}
-    <div class="maps" role="radiogroup" aria-label="Map">${Object.entries(MAPS).map(([k, x]) => `<button type="button" role="radio" aria-checked="${k === S.map}" data-act="map" data-id="${k}" class="mapcard"><b>${x.name}</b><small>${x.size}</small></button>`).join('')}</div>
-    <p class="quirk">${m.quirk.text}</p>
-    <div class="seg" role="radiogroup" aria-label="Difficulty">${Object.entries(LEVELS).map(([k, x]) => `<button type="button" role="radio" aria-checked="${k === S.level}" data-act="level" data-id="${k}">${x[0]}</button>`).join('')}</div>
-    <p class="note">${LEVELS[S.level][1]}${best ? ` Best: ${dur(best)}.` : ''}</p>
-    <div class="row">${btn('seek', 'Seek', taught && !saved ? 'primary big' : 'big')}${btn('hide', 'Hide', 'big')}</div>
-    <div class="row links">${btn('daily', daily ? `Daily: ${dur(daily)}` : 'Daily game', 'link')}${taught ? btn('tutorial', 'Tutorial', 'link') : ''}</div>
-  </div>`
+  requestAnimationFrame(step)
 }
 
-function whereSign(g) {
-  if (g.ride) return `<div class="sign aboard"><h2>${lineTag(g.net, g.ride.trip)} ${esc(g.net.head(g.ride.trip))}</h2><p id="next"></p></div>`
-  if (g.walk) return `<div class="sign aboard"><h2>Walking</h2><p>${clock(g.walk.t1)} ${esc(g.net.names[g.walk.to])}</p></div>`
-  return `<div class="sign"><h2>${esc(g.net.names[g.at])}</h2><p>${esc(Object.values(g.w.d.adm).map((v) => v[g.at]).filter((v, i, a) => a.indexOf(v) === i).join(', '))}</p></div>`
+function plate() {
+  const g = S.g, w = S.w
+  if (S.screen === 'home') return `<h1>Stationary</h1><p>${S.invite ? `A friend is hiding in ${esc(MAPS[S.invite.map].name)}.` : esc(MAPS[S.map].quirk.text)}</p>`
+  if (S.screen === 'hide') return '<h1>Pick a lit station</h1>'
+  if (S.screen === 'spot') return `<h1>Pick a corner</h1><p>${esc(w.net.names[S.sel])}, ${spotName(S.z)}</p>`
+  if (S.screen === 'over') return overPlate()
+  const name = (s) => esc(g.net.names[s])
+  const go = g.nextEvent() === null ? '' : `${tool('run', S.run ? 'Pause' : 'Go', S.run ? ICON.pause : ICON.play)}${btn('speed', `${S.speed}×`, 'icon', 'aria-label="Change speed"')}`
+  if (g.human) return `<h1>${name(g.hider)}</h1><p>${g.ride ? `Seeker on ${lineTag(g.net, g.ride.trip)} ${esc(g.net.head(g.ride.trip))}` : g.at >= 0 ? `Seeker at ${name(g.at)}` : 'Seeker on foot'}</p>${curses(g, 'good')}${g.pending || S.z ? '' : `<div class="row">${go}</div>`}`
+  if (S.z) return `<h1>${name(g.hider)}</h1>`
+  if (g.ride) return `<h1>${lineTag(g.net, g.ride.trip)} ${esc(g.net.head(g.ride.trip))}</h1><p id="next"></p>${curses(g)}<div class="row">${go}${tool('skip', 'Skip', ICON.skip)}${tool('drawer', 'Stops', ICON.board, 'trains')}</div>`
+  if (g.walk) return `<h1>Walking</h1><p>${clock(g.walk.t1)} ${name(g.walk.to)}</p><div class="row">${go}${tool('skip', 'Skip', ICON.skip)}</div>`
+  return `<h1>${name(g.at)}</h1>${curses(g)}<div class="row">${go}${go && tool('skip', 'Skip', ICON.skip)}${btn('drawer', `${ICON.board} Trains`, 'icon', 'data-id="trains"')}</div>`
 }
-function curses(g) {
+function curses(g, cls = 'bad') {
   const k = g.curse, o = []
-  if (k.doors) o.push(`${CARDS.doors.name}: ${plural(k.doors, 'boarding')} left`)
-  if (k.greedy) o.push(`${CARDS.greedy.name}: ${plural(k.greedy, 'question')} left`)
-  if (k.quiet > g.t) o.push(`${CARDS.quiet.name} until ${clock(k.quiet)}`)
-  if (k.ticket > g.t) o.push(`${CARDS.ticket.name} until ${clock(k.ticket)}`)
-  if (k.blank?.until > g.t) o.push(`No “${CATS[k.blank.cat]}” until ${clock(k.blank.until)}`)
-  if (k.puzzle) o.push(CARDS.puzzle.name)
-  return o.length ? `<div class="curses">${o.map((x) => chip(x, 'bad')).join('')}</div>` : ''
-}
-function transport(g) {
-  if (g.nextEvent() === null) return ''
-  return `<div class="transport">${btn('run', S.run ? 'Pause' : 'Go', 'primary')}${btn('speed', `${S.speed}×`, '', 'aria-label="Change speed"')}${btn('skip', 'Skip')}</div>`
+  if (k.doors) o.push(`${CARDS.doors.name}: ${plural(k.doors, 'train')}`)
+  if (k.greedy) o.push(`${CARDS.greedy.name}: ${plural(k.greedy, 'question')}`)
+  if (k.quiet > g.t) o.push(`${CARDS.quiet.name} to ${clock(k.quiet)}`)
+  if (k.ticket > g.t) o.push(`${CARDS.ticket.name} to ${clock(k.ticket)}`)
+  if (k.blank?.until > g.t) o.push(`No ${CATS[k.blank.cat]} to ${clock(k.blank.until)}`)
+  return o.length ? `<div class="curses">${o.map((x) => `<span class="chip ${cls}">${esc(x)}</span>`).join('')}</div>` : ''
 }
 
-function play() {
+// ---------- the tray ----------
+
+function homeTray() {
+  if (S.invite) return { key: 'invite', html: `<div class="row">${btn('invite', 'Find them', 'primary big')}${btn('noinvite', 'Not now', 'big')}</div>${btn('tutorial', 'Tutorial', 'link')}` }
+  const saved = store.get('save'), best = store.get('best', {}), daily = store.get('daily', {})[today() + S.map], taught = store.get('taught', false)
+  return { key: '', html: `
+    ${taught ? '' : btn('tutorial', 'Learn to play in 1 minute', 'primary big')}
+    <div class="maps" role="radiogroup" aria-label="Map">${Object.entries(MAPS).map(([k, x]) => `<button type="button" role="radio" aria-checked="${k === S.map}" data-act="map" data-id="${k}"><b>${x.name}</b><small>${best[k + S.level] ? `Best ${dur(best[k + S.level])}` : x.size}</small></button>`).join('')}</div>
+    <div class="row start"><div class="seg" role="radiogroup" aria-label="Difficulty">${Object.entries(LEVELS).map(([k, x]) => `<button type="button" role="radio" aria-checked="${k === S.level}" title="${x[1]}" data-act="level" data-id="${k}">${x[0]}</button>`).join('')}</div>
+    ${btn('seek', 'Seek', taught ? 'primary big' : 'big')}${btn('hide', 'Hide', 'big')}</div>
+    <div class="row links">${saved ? btn('resume', `Resume ${esc(MAPS[saved.game.map]?.name || '')}`, 'link') : ''}${btn('daily', daily ? `Daily: ${dur(daily)}` : 'Daily game', 'link')}${taught ? btn('tutorial', 'Tutorial', 'link') : ''}</div>` }
+}
+
+function playTray() {
   const g = S.g
-  const tabs = [['ask', 'Ask'], ['travel', 'Travel'], ['log', 'Notes']]
-  return `${whereSign(g)}${curses(g)}${transport(g)}
-    <nav class="tabs" role="tablist">${tabs.map(([k, l]) => `<button type="button" role="tab" aria-selected="${S.tab === k}" data-act="tab" data-id="${k}">${l}</button>`).join('')}</nav>
-    <div id="scroll" class="body">${{ ask: askTab, travel: travelTab, log: logTab }[S.tab](g)}</div>${S.tab === 'ask' && S.q ? askBar(g) : ''}`
+  if (g.curse.puzzle) return { key: 'puzzle', html: `<form class="puzzle" data-act="solve"><div class="letters" aria-label="Scrambled station name">${[...g.curse.puzzle.letters].map((c) => `<i>${esc(c)}</i>`).join('')}</div><div class="row"><input name="guess" aria-label="Station name" autocomplete="off" placeholder="Which station?"><button class="primary">Try</button>${btn('giveup', `Give up, ${g.cfg.stuck / 2} min`)}</div></form>` }
+  if (S.sel >= 0) return { key: 'go' + S.sel, html: journey(g) }
+  if (S.q) { const html = question(g); if (html) return { key: S.q.cat, html, cls: 'cat-' + S.q.cat } }
+  const here = g.at >= 0 && g.cand[g.at] && !g.searched.includes(g.at) && !g.plan.length
+  return { key: 'bare', cls: 'bare', html: here ? btn('search', `Search here, ${g.cfg.search} min`, 'primary big') : '' }
 }
 
-function askTab(g) {
-  if (g.curse.puzzle) return `<form class="puzzle" data-act="solve"><h3>Unscramble the station</h3><div class="letters">${[...g.curse.puzzle.letters].map((c) => `<i>${esc(c)}</i>`).join('')}</div><input name="guess" aria-label="Station name" autocomplete="off" placeholder="Station name"><div class="row"><button class="primary">Try</button>${btn('giveup', `Give up (${g.cfg.stuck / 2} min)`)}</div></form>`
-  const menu = g.menu().filter((q) => !q.na), wait = g.replyAt > g.t && !g.curse.puzzle
-  return `${wait ? `<p class="wait"><span>Next question at <b>${clock(g.replyAt)}</b></span>${g.at >= 0 && !g.plan.length ? btn('wait', 'Wait') : ''}</p>` : ''}
-    ${Object.keys(CATS).map((c) => { const qs = menu.filter((q) => q.cat === c); return qs.length ? `<section class="cat"><h3>${CATS[c]}</h3><div class="tickets">${qs.map(ticket).join('')}</div></section>` : '' }).join('')}`
+const variants = (g, cat) => g.menu().filter((q) => q.cat === cat && !q.na)
+/** Every answer the hider could give, with the stations each would leave and its colour. Null when the map must not tell. */
+function outcomes(g, q = S.q, target = S.target) {
+  if (!q || q.cat === 'photo' || g.level === 'hard' || q.cat === 'whatif' && target === undefined) return null
+  const key = [q.id, target, g.t, g.count(), g.at].join()
+  if (S.memoGame !== g || S.memo.size > 200) { S.memoGame = g; S.memo = new Map() }
+  if (!S.memo.has(key)) S.memo.set(key, [...ordered(g.split(q, target))].map(([a, l], i) => ({ a, l, n: l.length, c: a === 'Out of range' ? '#9fb0cc' : SPLIT[i % SPLIT.length] })))
+  return S.memo.get(key)
 }
-function askBar(g) {
-  const q = g.menu().find((x) => x.id === S.q.id)
-  if (!q) return ''
+const balance = (out) => out ? `<div class="balance" role="group" aria-label="What each answer would leave">${out.map((o, i) => `<button type="button" class="${o.a.length < 3 ? 'brief' : ''}" data-act="future" data-id="${i}" aria-pressed="${S.future === i}" style="--n:${o.n};--c:${o.c}" title="${esc(o.a)}: ${o.n} left" aria-label="${esc(o.a)}: ${o.n} left"><b>${esc(cap(o.a))}</b><span>${o.n}</span></button>`).join('')}</div>` : ''
+const pull = (n) => `Ask <span class="holes" aria-hidden="true">${'<i></i>'.repeat(Math.min(n, 8))}</span>`
+
+function question(g) {
+  const all = variants(g, S.q.cat), q = all.find((x) => x.id === S.q.id) || all[0]
+  if (!q) { S.q = null; return '' }
   S.q = q
-  const need = q.cat === 'whatif' && S.target === undefined
-  let split = ''
-  if (!need && !q.off && q.cat !== 'photo' && g.level !== 'hard') {
-    const m = [...ordered(g.split(q, S.target))]
-    const row = ([a, l], i) => `<li><i style="background:${colourOf(a, i)}"></i><span>${esc(a)}</span><b>${l.length}</b></li>`, out = m.find(([a]) => a === 'Out of range'), named = m.filter((x) => x !== out)
-    split = `<ul class="split">${named.slice(0, 4).map(row).join('')}${named.length > 4 ? `<li><span>${plural(named.length - 4, 'other')}</span><b>${named.slice(4).reduce((n, x) => n + x[1].length, 0)}</b></li>` : ''}${out ? row(out, 0) : ''}</ul>`
-  }
-  const text = need ? 'Tap a station.' : q.cat === 'whatif' ? `If I went to ${g.net.names[S.target]}, would I be closer to you?` : q.ask || q.off
-  const mine = q.mine === undefined ? '' : ` <small>You: ${esc(fmtFact(q.key, q.mine, g.cfg.unit))}</small>`
-  return `<div class="askbar cat-${q.cat}"><p>${esc(text)}${mine}</p>${split}<div class="row">${btn('ask', `Ask ${holes(q.draw)}`, 'primary', `aria-label="Ask, gives the hider ${plural(q.draw, 'card')}" ${need || q.off ? 'disabled' : ''}`)}${btn('unq', 'Cancel')}</div>${q.off && q.ask ? `<small>${esc(q.off)}</small>` : ''}</div>`
+  const text = q.cat === 'whatif' ? `If I went to ${g.net.names[S.target]}, would I be closer to you?` : q.ask
+  const mine = q.mine === undefined ? '' : `<small>You: ${esc(fmtFact(q.key, q.mine, g.cfg.unit))}</small>`
+  const track = all.length > 1 ? `<div class="track ${['radar', 'reach'].includes(q.cat) ? 'ruler' : ''}" role="radiogroup" aria-label="${CATS[q.cat]}">${all.map((v) => { const o = outcomes(g, v); return `<button type="button" role="radio" aria-checked="${v.id === q.id}" data-act="q" data-id="${esc(v.id)}">${esc(v.title)}${o ? `<i class="mini">${o.map((x) => `<i style="flex:${x.n};background:${x.c}"></i>`).join('')}</i>` : ''}</button>` }).join('')}</div>` : ''
+  const waiting = g.replyAt > g.t
+  const ask = q.off ? waiting && g.at >= 0 && !g.plan.length ? btn('wait', `Wait to ${clock(g.replyAt)}`) : btn('ask', waiting ? clock(g.replyAt) : esc(q.off), '', 'disabled')
+    : btn('ask', pull(q.draw), 'act', `aria-label="Ask, gives the hider ${plural(q.draw, 'card')}"`)
+  return `${track}<div class="row"><p class="ask">${esc(text)} ${mine}</p>${ask}</div>${balance(outcomes(g, q))}`
 }
 const fmtFact = (k, v, u) => k === 'elev' ? `${v} m` : k === 'temp' ? `${v}°C` : k === 'rain' ? `${v} mm` : k === 'busy' ? plural(v, 'train') : k === 'name' ? plural(v, 'character') : fmtDist(v, u)
 
-function journeyCard(g) {
+function journey(g) {
   const s = S.sel, legs = S.legs, n = g.net
-  const head = `<div class="dest"><h3>${esc(n.names[s])}</h3>${btn('unsel', 'Close', 'link')}</div>`
-  if (s === g.at) return `<div class="card">${head}${factRows(g, s)}</div>`
-  const mark = g.phase === 'seek' ? btn('mark', g.cand[s] ? 'Rule out' : 'Put back', 'link') : ''
-  if (!legs) return `<div class="card">${head}<p>No way there today.</p>${factRows(g, s)}${mark}</div>`
-  let end = 0
-  const rows = legs.map((l, i) => {
-    if (l.walk !== undefined) { end += 0; return `<li><b class="line walk">Walk</b><span>${esc(n.names[l.to])}<small>${dur(l.dur / 60)}</small></span></li>` }
+  const mark = btn('mark', g.cand[s] ? 'Rule out' : 'Put back', 'link'), close = tool('unsel', 'Close', ICON.close)
+  const strip = (legs || []).map((l, i) => {
+    if (l.walk !== undefined) return `<li><b class="line walk">Walk</b><span>${dur(l.dur / 60)}</span></li>`
     const c = n.stops(l.trip), d = g.ride?.trip === l.trip ? g.ride.delay : 0
-    return `<li>${lineTag(n, l.trip)}<span>${i === 0 && g.ride ? 'Stay on' : `${clock(c[l.i].dep)} ${esc(n.names[c[l.i].s])}`}<br>${clock(c[l.j].arr + d)} ${esc(n.names[c[l.j].s])}</span></li>`
+    return `<li>${lineTag(n, l.trip)}<span><time>${i === 0 && g.ride ? 'Stay on' : clock(c[l.i].dep)}</time> to ${esc(n.names[c[l.j].s])} <time>${clock(c[l.j].arr + d)}</time></span></li>`
   }).join('')
-  return `<div class="card">${head}<ol class="legs">${rows}</ol><div class="row">${btn('go', `Go, ${dur((S.eta - g.t) / 60)}`, 'primary')}${mark}</div>${factRows(g, s)}</div>`
+  return `<div class="row"><h2>${esc(n.names[s])}</h2>${s === g.at ? '' : legs ? btn('go', `Go, ${dur((S.eta - g.t) / 60)}`, 'primary') : '<small>No way there today</small>'}${close}</div>
+    ${strip ? `<ol class="legs">${strip}</ol>` : ''}<div class="row links">${mark}${facts(g, s)}</div>`
+}
+
+// ---------- the drawer ----------
+
+function drawer(scroll) {
+  const el = $('#drawer'), g = S.g, open = S.drawer && g && ['play', 'watch', 'zone', 'over'].includes(S.screen) && !(S.drawer === 'trains' && (S.screen !== 'play' || g.at < 0 && !g.ride))
+  el.hidden = !open
+  if (!open) { S.drawer = null; return }
+  el.innerHTML = `<div class="row"><h2>${S.drawer === 'log' ? 'Notes' : g.ride ? 'Stops' : 'Trains'}</h2>${tool('drawer', 'Close', ICON.close)}</div><div class="scroll">${S.drawer === 'log' ? logList(g) : trains(g)}</div>`
+  el.querySelector('.scroll').scrollTop = scroll
 }
 const FIND = '<input id="find" autocomplete="off" aria-label="Find a station" placeholder="Find a station"><div id="found"></div>'
-function travelTab(g) {
+function trains(g) {
   const n = g.net
-  let h = S.sel >= 0 ? journeyCard(g) : ''
-  if (g.at >= 0 && S.sel < 0) {
-    const done = g.searched.includes(g.at)
-    if (!done) h += btn('search', `Search here, ${g.cfg.search} min`, g.cand[g.at] ? 'primary' : '')
-  }
-  if (S.sel < 0) h += FIND
-  if (g.ride && S.sel < 0) {
+  if (g.ride) {
     const i = g.pos().i, r = g.ride
-    h += `<ol class="calls">${r.calls.slice(i + 1, i + 25).map((c, x) => { const j = i + 1 + x; return `<li class="${j === r.j ? 'off' : ''} ${g.cand[c.s] ? '' : 'dim'}"><time>${clock(c.arr + r.delay)}</time><span>${esc(n.names[c.s])}</span>${j === r.j ? '<em>Getting off</em>' : btn('alight', 'Get off', 'link', `data-id="${j}"`)}</li>` }).join('')}</ol>`
-  } else if (g.at >= 0 && S.sel < 0) {
-    const d = n.board(g.at, Math.max(g.t, g.curse.ticket), 14)
-    h += `<div class="board">${d.length ? d.map((x) => `<button type="button" data-act="dep" data-id="${x.trip}:${x.i}" class="${S.dep === `${x.trip}:${x.i}` ? 'on' : ''}"><time>${clock(x.dep)}</time>${lineTag(n, x.trip)}<span>${esc(n.head(x.trip))}</span></button>${S.dep === `${x.trip}:${x.i}` ? depStops(g, x) : ''}`).join('') : '<p>No more trains for 6 hours.</p>'}</div>`
+    return `<ol class="calls">${r.calls.slice(i + 1, i + 25).map((c, x) => { const j = i + 1 + x; return `<li class="${j === r.j ? 'off' : ''} ${g.cand[c.s] ? '' : 'dim'}"><time>${clock(c.arr + r.delay)}</time><span>${esc(n.names[c.s])}</span>${j === r.j ? '<em>Getting off</em>' : btn('alight', 'Get off', 'link', `data-id="${j}"`)}</li>` }).join('')}</ol>`
   }
-  return h
+  const d = n.board(g.at, Math.max(g.t, g.curse.ticket), 14)
+  return `${FIND}<div class="board">${d.length ? d.map((x) => { const id = `${x.trip}:${x.i}`, on = S.dep === id; return `<button type="button" data-act="dep" data-id="${id}" aria-expanded="${on}" class="${on ? 'on' : ''}"><time>${clock(x.dep)}</time>${lineTag(n, x.trip)}<span>${esc(n.head(x.trip))}</span></button>${on ? depStops(g, x) : ''}` }).join('') : '<p>No more trains for 6 hours.</p>'}</div>`
 }
 function depStops(g, x) {
   const c = g.net.stops(x.trip)
   return `<ol class="calls">${c.slice(x.i + 1).map((y, k) => `<li class="${g.cand[y.s] ? '' : 'dim'}"><time>${clock(y.arr)}</time><span>${esc(g.net.names[y.s])}</span>${btn('ride', 'Ride', 'link', `data-id="${x.trip}:${x.i}:${x.i + 1 + k}"`)}</li>`).join('')}</ol>`
 }
-
-function logTab(g, all = false) {
-  const items = g.log.filter((e) => all || e.kind !== 'info').slice().reverse()
-  if (!items.length) return '<p class="note">Nothing yet.</p>'
-  return `<ol class="log">${items.map((e) => {
-    const i = g.log.indexOf(e)
-    if (e.kind === 'answer') {
-      const ev = e.q.cat === 'photo' && e.answer !== 'Vetoed' ? evidence(e, i, g) : ''
-      return `<li class="ans cat-${e.q.cat}"><time>${clock(e.t)}</time><div><p>${esc(e.ask || e.text)}</p>${ev || `<b>${esc(e.answer)}</b>`}${e.note ? `<small>${esc(e.note)}</small>` : ''}${e.before !== e.after ? `<small>${e.before} → ${e.after}</small>` : ''}</div></li>`
-    }
-    return `<li class="k-${e.kind}"><time>${clock(e.t)}</time><div>${e.card ? `<b>${esc(CARDS[e.card].name)}</b> ` : ''}${esc({ board: 'Took ' }[e.kind] || '')}${esc(e.text)}</div></li>`
-  }).join('')}</ol>`
+function logList(g) {
+  const clues = S.z?.log.slice().reverse().map((l) => `<li class="ans"><div><p>${CLUES[l.k][0]}</p><b>${esc(cap(l.a))}</b></div></li>`).join('') || ''
+  const items = g.log.filter((e) => e.kind !== 'info').slice().reverse()
+  if (!items.length && !clues) return '<p>Nothing yet.</p>'
+  return `<ol class="log">${clues}${items.map((e) => e.kind === 'answer'
+    ? `<li class="ans cat-${e.q.cat}"><time>${clock(e.t)}</time><div><p>${esc(e.ask || e.text)}</p>${e.q.cat === 'photo' && e.answer !== 'Vetoed' ? evidence(e, g.log.indexOf(e), g) : `<b>${esc(e.answer)}</b>`}${e.note ? `<small>${esc(e.note)}</small> ` : ''}${e.before !== e.after ? `<small>${e.before} → ${e.after}</small>` : ''}</div></li>`
+    : `<li class="k-${e.kind}"><time>${clock(e.t)}</time><div>${e.card ? `<b>${esc(CARDS[e.card].name)}</b> ` : ''}${esc({ board: 'Took ' }[e.kind] || '')}${esc(e.text)}</div></li>`).join('')}</ol>`
 }
 
 // ---------- evidence ----------
@@ -423,6 +560,13 @@ function evidence(e, i, g) {
   if (!e.data) return '<small>Waiting for the photo</small>'
   if (!e.data.url) return '<b>No photo exists</b>'
   return `<button type="button" class="shot" data-act="shot" data-id="${i}" aria-label="Enlarge photo"><img src="${esc(e.data.url)}" alt="A photo taken near the hider’s station"></button><small>${S.screen === 'over' ? esc(e.data.title) + '. ' : ''}Photo: ${esc(e.data.by)}, ${esc(e.data.licence)}, Wikimedia Commons</small>`
+}
+function pins() {
+  const g = S.g, el = $('#pins'), show = g && !g.human && ['play', 'zone'].includes(S.screen)
+  const got = show ? g.log.map((e, i) => [e, i]).filter(([e]) => e.kind === 'answer' && e.q.cat === 'photo' && e.answer !== 'Vetoed' && (e.q.key !== 'street' || e.data?.url)).slice(-3) : []
+  const pic = (e) => (e.q.key === 'board' ? `<span class="mini-board">${e.data.slice(0, 4).map((r) => `<b>${clock(r.dep)}</b>`).join('')}</span>` : e.q.key === 'aerial' ? aerial(e.data.lat, e.data.lon, g.cfg.aerial) : `<img src="${esc(e.data.url)}" alt="">`)
+  el.innerHTML = got.map(([e, i]) => btn('shot', pic(e), 'pin-shot', `data-id="${i}" aria-label="${esc({ board: 'Departure board', aerial: 'Aerial view', street: 'Street photo' }[e.q.key])}"`)).join('')
+    + (show && S.z?.log.some((l) => l.k === 'photo') ? btn('spotshot', spotPhoto(g, S.z), 'pin-shot', 'aria-label="Photo of the spot"') : '')
 }
 function aerial(lat, lon, a, z = a.z, scale = 1) {
   const n = 2 ** z, x = ((lon + 180) / 360) * n, y = ((1 - Math.asinh(Math.tan((lat * Math.PI) / 180)) / Math.PI) / 2) * n
@@ -451,26 +595,28 @@ async function gather(e, g) {
 // ---------- asking ----------
 
 async function ask() {
-  const g = S.g, q = S.q, was = g.log.length
+  const g = S.g, q = S.q, was = g.log.length, out = outcomes(g), from = $('[data-act=ask]')?.getBoundingClientRect()
   const e = g.ask(q, S.target)
   if (!e) return
-  Object.assign(S, { q: null, target: undefined, pick: null })
-  const after = g.log.slice(was).filter((x) => x.kind === 'curse' || x.kind === 'move')
-  if (e.answer === 'Vetoed') { toast('Vetoed', 'They kept the cards anyway.', 'bad'); chime([330, 262]) }
-  else if (e.q.cat === 'photo') { S.tab = 'log'; toast('Evidence received'); chime([523, 659]) }
+  const veto = e.answer === 'Vetoed', photo = e.q.cat === 'photo'
+  Object.assign(S, { q: null, target: undefined, future: null, pick: null, run: S.hold && g.nextEvent() !== null, hold: false })
+  if (veto) { reveal('Vetoed', '', '#e0263f'); chime([330, 262]) }
+  else if (photo) chime([523, 659])
   else {
-    toast(e.answer, `${e.note ? e.note + '. ' : ''}${e.before} → ${e.after}`, 'answer')
+    reveal(cap(e.answer), e.note || '', out?.find((o) => o.a === e.answer)?.c)
     chime(['Yes', 'Hotter', 'Closer'].includes(e.answer) ? [523, 659, 784] : [523, 440])
   }
-  for (const x of after) toast(x.card ? CARDS[x.card].name : 'The hider moved', x.text, 'bad')
-  if (g.curse.puzzle) S.tab = 'ask'
-  if (e.q.cat === 'photo' && e.answer !== 'Vetoed') { const p = gather(e, g); drawAll(); render(); await p }
+  for (const x of g.log.slice(was).filter((x) => x.kind === 'curse' || x.kind === 'move')) toast(x.card ? CARDS[x.card].name : 'The hider moved', x.text, 'bad')
+  if (g.curse.puzzle) S.run = false
+  if (photo && !veto) await gather(e, g)
   if (S.g !== g) return
+  if (photo && !veto && e.q.key === 'street' && !e.data.url) toast('No photo exists there')
   drawAll()
   render()
+  deal(q.draw, from)
   save()
   const left = g.list()
-  if (e.after < e.before * 0.6 && left.length) board.fitStations([...left, ...(g.at >= 0 ? [g.at] : [])], 12)
+  if (e.after < e.before * 0.6 && left.length) setTimeout(() => { if (S.g === g && S.screen === 'play' && !S.q) board.fitStations([...left, ...(g.at >= 0 ? [g.at] : [])], 13) }, 900)
 }
 
 function select(s) {
@@ -479,19 +625,18 @@ function select(s) {
   if (S.screen === 'watch' && S.pick === 'move') { if (g.moveOptions().includes(s)) { S.pick = null; g.play('move', s); toast('Moved'); drawAll(); render() } else toast('Out of reach'); return }
   if (S.screen !== 'play' || g.phase !== 'seek') return
   if (guided() && !(STEPS[stepOf(S)]?.map === 'hider' && s === g.hider)) return
-  if (S.q?.cat === 'whatif') { if (s === g.at) return; S.target = s; preview(); render(); return }
-  Object.assign(S, { sel: s, tab: 'travel', q: null, run: false })
+  if (S.q?.cat === 'reach') { const { arr } = g.reachNow(), all = variants(g, 'reach'); return setQuestion(all.find((q) => arr[s] <= g.t + q.key * 60) || all.at(-1)) }
+  Object.assign(S, { sel: s, drawer: null, q: null, target: undefined, future: null, run: false, hold: false })
   const r = g.reachNow()
   S.legs = s === g.at ? null : g.net.journey(r, s)
   S.eta = r.arr[s]
   drawAll()
   render()
-  const sc = $('#scroll'); if (sc) sc.scrollTop = 0
 }
 function travel(legs) {
   const g = S.g
   if (!g.go(legs)) return toast('That train has gone', '', 'bad')
-  Object.assign(S, { sel: -1, legs: null, dep: null, run: true, tab: g.stats.trains || !g.stats.questions ? S.tab : 'ask' })
+  Object.assign(S, { sel: -1, legs: null, dep: null, drawer: null, q: null, future: null, run: true, hold: false })
   drawAll()
   render()
 }
@@ -499,8 +644,8 @@ function travel(legs) {
 function search() {
   const g = S.g, found = g.search()
   if (g.phase === 'over') return over()
-  if (found) { chime([392, 494, 587, 784]); toast('They are here', '', 'answer'); enterZone(); return }
-  toast('Nobody here', '', 'bad')
+  if (found) { chime([392, 494, 587, 784]); reveal('They are here'); enterZone(); return }
+  reveal('Nobody here', '', '#e0263f')
   chime([330, 262])
   drawAll(); render(); save()
 }
@@ -509,7 +654,8 @@ function search() {
 
 async function enterZone() {
   const g = S.g
-  S.run = false
+  Object.assign(S, { run: false, clue: null, future: null, drawer: null, q: null, sel: -1 })
+  board.handle(null)
   save()
   let d
   try { d = await zoneData(g.w.d.id, g.hider) } catch { toast('The streets did not load', 'Check your connection, then resume.', 'bad'); return goHome() }
@@ -520,15 +666,18 @@ async function enterZone() {
   if (!g.human) board.marker('hider')
   drawZone()
   const ll = board.zoneLL(g.hider)
-  board.fit([ll(-410, -410), ll(410, 410)], 17)
   board.onPoint = g.human ? () => {} : walkTo
   render()
+  board.fit([ll(-410, -410), ll(410, 410)], 17)
   if (g.human) botZone()
 }
 function drawZone() {
   const g = S.g, z = S.z, ll = board.zoneLL(g.hider)
-  board.zone(z, g.hider)
-  const [lo, la] = ll(z.x[z.me], z.y[z.me])
+  const out = clueOutcomes(), colours = []
+  out?.forEach((o, i) => o.l.forEach((n) => (colours[n] = S.future === null ? o.c : i === S.future ? '#ffb81c' : DUSK)))
+  board.zone(z, g.hider, colours)
+  const [lo, la] = ll(z.x[z.me], z.y[z.me]), [mo, ma] = ll(z.x[z.mark], z.y[z.mark])
+  board.hint(S.clue === 'near' ? { circle: { lat: la, lon: lo, r: 150 } } : S.clue === 'warm' ? { between: [{ lat: la, lon: lo }, { lat: ma, lon: mo }] } : null)
   board.marker('me', 'me', la, lo)
   if (g.human || z.found) { const [a, b] = ll(z.x[z.spot], z.y[z.spot]); board.marker('hider', 'hider', b, a) }
   const c = $('#clock'); if (c) c.textContent = clock(g.t + z.minutes * 60)
@@ -562,13 +711,27 @@ async function botZone() {
   while (S.z === z && !z.found) { const r = zoneStep(z); if (r.clue) toast(CLUES[r.clue][0], z.log.at(-1).a); drawZone(); render(); await new Promise((r) => setTimeout(r, r.clue ? 1300 : 550)) }
   if (S.z === z) caught()
 }
-function zoneView() {
-  const g = S.g, z = S.z
-  return `<div class="sign"><h2>${esc(g.net.names[g.hider])}</h2>${g.human ? '<p>The seeker is here</p>' : ''}</div>
-  <div class="body" id="scroll">${g.human ? '' : `<div class="clues">${Object.entries(CLUES).filter(([k]) => k !== 'photo' || g.cfg.aerial.close !== undefined).map(([k, [t, m]]) => `<button type="button" data-act="clue" data-id="${k}" ${z.can(k) ? '' : 'disabled'}><b>${t}</b><small>${z.can(k) ? `${m} min` : 'Walk 60 m first'}</small></button>`).join('')}</div>`}
-    <ol class="log">${z.log.slice().reverse().map((l) => `<li class="ans"><div><p>${CLUES[l.k][0]}</p>${l.k === 'photo' ? spotPhoto(g, z) : `<b>${esc(cap(l.a))}</b>`}</div></li>`).join('')}</ol></div>`
+function clueOutcomes() {
+  const z = S.z, f = S.clue && S.g.level !== 'hard' && z.can(S.clue) && z.oracle(S.clue), m = new Map()
+  if (!f) return null
+  for (const i of z.ids()) if (z.cand[i]) { const a = f(i); m.has(a) ? m.get(a).push(i) : m.set(a, [i]) }
+  return [...ordered(m)].map(([a, l], i) => ({ a, l, n: l.length, c: SPLIT[i % SPLIT.length] }))
 }
-function spotPhoto(g, z) { const [lo, la] = board.zoneLL(g.hider)(z.x[z.spot], z.y[z.spot]), a = g.cfg.aerial; return `<span class="shot">${aerial(la, lo, a, a.z + a.close, a.close ? 1 : 3)}</span><small>Imagery: ${esc(a.credit)}</small>` }
+function zoneTray() {
+  const k = S.clue, z = S.z
+  if (!k || S.g.human) return { key: 'bare', cls: 'bare', html: '' }
+  return { key: k, cls: 'cat-' + { warm: 'thermo', near: 'radar', place: 'match', street: 'measure', photo: 'photo' }[k], html: `<div class="row"><p class="ask">${CLUES[k][0]}</p>${btn('askclue', z.can(k) ? `Ask, ${CLUES[k][1]} min` : 'Walk 60 m first', 'act', z.can(k) ? '' : 'disabled')}</div>${balance(clueOutcomes())}` }
+}
+function askClue() {
+  const z = S.z, k = S.clue, c = clueOutcomes(), a = z.clue(k)
+  if (a === null) return
+  Object.assign(S, { clue: null, future: null })
+  if (k !== 'photo') reveal(cap(a), '', c?.find((o) => o.a === a)?.c)
+  chime([523, 659])
+  drawZone()
+  render()
+}
+function spotPhoto(g, z) { const [lo, la] = board.zoneLL(g.hider)(z.x[z.spot], z.y[z.spot]), a = g.cfg.aerial; return aerial(la, lo, a, a.z + a.close, a.close ? 1 : 3) }
 
 // ---------- the end ----------
 
@@ -581,10 +744,12 @@ async function over() {
   S.run = false
   if (guided()) store.set('taught', true); else store.del('save')
   board.onPoint = null
-  S.screen = 'over'
-  if (!S.z) { drawAll(); board.marker('hider', 'hider', g.net.lat[g.hider], g.net.lon[g.hider]); board.fitStations([g.hider, ...g.trail.map((t) => t.s)]) }
+  Object.assign(S, { screen: 'over', q: null, clue: null, future: null, sel: -1, drawer: null })
+  board.handle(null); board.hint(null); board.tint(null)
+  if (!S.z) { drawAll(); board.marker('hider', 'hider', g.net.lat[g.hider], g.net.lon[g.hider]) }
   chime(g.found !== g.human ? [523, 659, 784, 1047] : [392, 330, 262])
   render()
+  if (!S.z) board.fitStations([g.hider, ...g.trail.map((t) => t.s).filter((s) => s >= 0)])
   if (guided()) return
   if (g.human) { const b = store.get('besthide', {}); if (!(b[g.w.d.id] >= g.score)) { b[g.w.d.id] = g.score; store.set('besthide', b) } return }
   if (g.found) {
@@ -605,18 +770,17 @@ async function over() {
   S.par = p
   render()
 }
-function overView() {
-  if (guided()) return `<div class="pad"><h1>Found them!</h1><p class="lede">Your time is the clock plus the hider’s bonus cards. Lowest wins.</p>${btn('home', 'Play', 'primary big')}</div>`
-  const g = S.g, p = S.par, n = g.net, m = Math.round((g.ended - g.cfg.seekAt) / 60)
-  const title = g.human ? (g.found ? `You lasted ${dur(g.score)}` : 'They never found you') : g.found ? `Found in ${dur(g.score)}` : 'The hider got away'
-  const sum = `<dl class="sum"><div><dt>Clock</dt><dd>${dur(m)}</dd></div><div><dt>Hider’s bonus cards</dt><dd>+${dur(g.bonus)}</dd></div><div class="tot"><dt>Total</dt><dd>${dur(g.score)}</dd></div>${!g.human && p ? `<div><dt>Computer</dt><dd>${p.found ? dur(p.score) : 'Never'}</dd></div>` : ''}</dl>`
-  return `<div class="pad" id="scroll"><h1>${title}</h1>
-    <p>${g.human ? 'You were' : 'They were'} at <b>${esc(n.names[g.hider])}</b>${S.z ? `, ${spotName(S.z)}` : ''}.</p>
-    ${!g.human && g.found ? `<p class="medal">${p ? (p.found ? verdict(g.score, p.score) : 'Gold') : '…'}</p>` : ''}
-    ${sum}
-    <div class="row">${btn('again', g.human ? 'Hide again' : 'New hider', 'primary')}${btn('home', 'Maps')}</div>
-    <div class="row links">${btn('share', 'Share', 'link')}${g.human || S.opts.challenge || !S.z || g.moved ? '' : btn('dare', 'Challenge a friend', 'link')}</div>
-    <details class="more"><summary>Replay</summary>${logTab(g)}</details></div>`
+function overPlate() {
+  const g = S.g
+  if (guided()) return '<h1>Found them!</h1>'
+  return `<h1>${g.human ? (g.found ? `You lasted ${dur(g.score)}` : 'They never found you') : g.found ? `Found in ${dur(g.score)}` : 'The hider got away'}</h1><p>${esc(g.net.names[g.hider])}${S.z ? `, ${spotName(S.z)}` : ''}</p>`
+}
+function overTray() {
+  if (guided()) return { key: 'taught', html: `<p class="ask">Your time is the clock plus the hider’s bonus cards. Lowest wins.</p>${btn('home', 'Play', 'primary big')}` }
+  const g = S.g, p = S.par, cell = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`
+  return { key: '', html: `<dl class="sum">${cell('Clock', dur((g.ended - g.cfg.seekAt) / 60))}${cell('Cards', `+${dur(g.bonus)}`)}${g.human ? '' : cell('Computer', p ? (p.found ? dur(p.score) : 'Never') : '…')}${!g.human && g.found && p ? `<div class="medal">${p.found ? verdict(g.score, p.score) : 'Gold'}</div>` : ''}</dl>
+    <div class="row">${btn('again', g.human ? 'Hide again' : 'New hider', 'primary big')}${btn('home', 'Maps', 'big')}</div>
+    <div class="row links">${btn('share', 'Share', 'link')}${g.human || S.opts.challenge || !S.z || g.moved ? '' : btn('dare', 'Challenge a friend', 'link')}${btn('drawer', 'Replay', 'link', 'data-id="log"')}</div>` }
 }
 const spotName = (z) => { const c = z.adj[z.spot].map((e) => z.names[e[2]]).filter(Boolean)[0]; return c ? `on ${esc(c)}` : `next to: ${esc(z.nextTo(z.spot))}` }
 function shareText(g) {
@@ -642,12 +806,9 @@ function hideMarks() {
   board.dusk(c, null)
   S.sel >= 0 ? board.marker('hider', 'hider', S.w.net.lat[S.sel], S.w.net.lon[S.sel]) : board.marker('hider')
 }
-function hideView() {
-  const w = S.w, s = S.sel, fake = { w, net: w.net, cfg: w.cfg }
-  return `<div class="pad" id="scroll"><h1>Pick a lit station</h1>
-    ${FIND}
-    ${s >= 0 ? `<div class="card"><h3>${esc(w.net.names[s])}</h3>${factRows(fake, s)}<div class="row">${btn('spot', 'Hide here', 'primary')}</div></div>` : ''}
-    <div class="row">${btn('home', 'Back')}</div></div>`
+function hideTray() {
+  const w = S.w, s = S.sel
+  return { key: s >= 0 ? 'pick' : '', html: s >= 0 ? `<div class="row"><h2>${esc(w.net.names[s])}</h2>${btn('spot', 'Hide here', 'primary')}</div><div class="row links">${facts({ w, net: w.net, cfg: w.cfg }, s)}${btn('home', 'Back', 'link')}</div>` : `${FIND}${btn('home', 'Back', 'link')}` }
 }
 async function setupSpot() {
   try { S.z = new Zone(await zoneData(S.map, S.sel), { seed: 'pick' }) } catch { return toast('The streets did not load', 'Check your connection and try again.', 'bad') }
@@ -656,15 +817,12 @@ async function setupSpot() {
   board.detail(true)
   const ll = board.zoneLL(S.sel)
   const draw = () => { const z = S.z; z.path = []; z.cand.fill(0); z.pool.forEach((i) => (z.cand[i] = 1)); board.zone(z, S.sel); const [lo, la] = ll(z.x[S.spot], z.y[S.spot]); board.marker('hider', 'hider', la, lo) }
-  board.fit([ll(-410, -410), ll(410, 410)], 17)
   board.onPoint = (p) => { const [x, y] = board.zoneXY(S.sel, p); let b = -1, bd = 1e9; for (const i of S.z.pool) { const q = Math.hypot(S.z.x[i] - x, S.z.y[i] - y); if (q < bd) { bd = q; b = i } } S.spot = b; S.z.spot = b; draw(); render() }
   draw()
   render()
+  board.fit([ll(-410, -410), ll(410, 410)], 17)
 }
-function spotView() {
-  return `<div class="pad"><h1>Pick a corner</h1><p>Now <b>${spotName(S.z)}</b></p>
-    <div class="row">${btn('hidebot', 'Play the computer', 'primary')}${btn('hidefriend', 'Send to a friend')}</div><div class="row">${btn('hide', 'Back')}</div></div>`
-}
+const spotTray = () => ({ key: '', html: `<div class="row">${btn('hidebot', 'Play the computer', 'primary big')}${btn('hidefriend', 'Send to a friend', 'big')}</div>${btn('hide', 'Back', 'link')}` })
 async function hideFromBot() {
   const seed = newSeed(), hider = S.sel, spot = S.spot
   board.onPoint = null
@@ -675,33 +833,27 @@ function botTurn() {
   const g = S.g, was = g.log.length
   S.think = false
   for (let i = 0; i < 6 && !g.pending && g.phase === 'seek'; i++) if (botDecide(g) === 'move') break
-  if (g.log.slice(was).some((e) => e.kind === 'search')) toast('Wrong station', g.log.findLast((e) => e.kind === 'search').text)
-  if (g.phase === 'zone') { toast('They are here', '', 'bad'); enterZone(); return }
+  if (g.log.slice(was).some((e) => e.kind === 'search')) toast('Wrong station')
+  if (g.phase === 'zone') { reveal('They are here', '', '#e0263f'); enterZone(); return }
   if (g.phase === 'over') return over()
   if (g.pending) chime([659, 523])
   drawAll(); render(); save()
 }
 const cardFace = (c, g, act = '', id = '', on = false) => { const i = cardInfo(c, g.cfg); return `<${act ? 'button type="button"' : 'div'} class="play ${isTime(c) ? 'time' : i.curse ? 'curse' : 'power'} ${on ? 'on' : ''}" ${act ? `data-act="${act}" data-id="${id}"` : ''}><b>${esc(i.name)}</b><small>${esc(i.text)}</small></${act ? 'button' : 'div'}>` }
-function watch() {
+function watchTray() {
   const g = S.g, p = g.pending, n = g.count()
-  let main
-  if (p?.stage === 'answer') {
-    main = `<div class="askbar cat-${p.q.cat}"><p class="big">${esc(p.q.ask)}</p><p>${esc(p.truth)}<small> ${n} → ${p.q.cat === 'photo' ? n : g.split(p.q, p.target).get(p.truth)?.length ?? n}</small></p><div class="row">${btn('respond', 'Answer', 'primary', 'data-id="answer"')}${g.hand.includes('veto') ? btn('respond', 'Veto', '', 'data-id="veto"') : ''}${g.hand.includes('swap') && ['radar', 'match', 'measure', 'reach'].includes(p.q.cat) ? btn('respond', 'Swap', '', 'data-id="swap"') : ''}</div></div>`
-  } else if (p) {
-    S.keep ||= []
-    main = `<div class="card"><h3>Keep ${p.keep === 1 ? 'one card' : `${p.keep} cards`}</h3><div class="hand">${p.cards.map((c, i) => cardFace(c, g, 'keep', i, S.keep.includes(i))).join('')}</div></div>`
-  } else main = S.pick === 'move' ? '<p class="wait">Tap a lit station.</p>' : ''
-  const hand = g.hand.map((c, i) => `<div>${cardFace(c, g)}${CARDS[c]?.curse || c === 'move' ? btn('play', 'Play', 'primary', `data-id="${i}" ${!p && g.canPlay(c) ? '' : 'disabled'}`) : ''}</div>`).join('')
-  return `<div class="sign"><h2>${esc(g.net.names[g.hider])}</h2><p>${g.ride ? `Seeker on ${esc(g.net.route(g.ride.trip)[0])} to ${esc(g.net.head(g.ride.trip))}` : g.at >= 0 ? `Seeker at ${esc(g.net.names[g.at])}` : 'Seeker on foot'}</p></div>${curses(g).replace('class="curses"', 'class="curses good"')}
-    ${p ? '' : `<div class="transport">${btn('run', S.run ? 'Pause' : 'Go', 'primary')}${btn('speed', `${S.speed}×`, '', 'aria-label="Change speed"')}</div>`}
-    <div id="scroll" class="body">${main}${hand ? `<h3>Your cards, +${dur(bonus(g.hand, g.cfg))}</h3><div class="hand">${hand}</div>` : ''}${logTab(g)}</div>`
+  if (S.pick === 'move') return { key: 'move', html: '<p class="ask">Tap a lit station.</p>' }
+  const hand = g.hand.length ? `<div class="hand" aria-label="Your cards">${g.hand.map((c, i) => { const can = CARDS[c]?.curse || c === 'move'; return `<div>${cardFace(c, g)}${can ? btn('play', 'Play', 'primary', `data-id="${i}" ${!p && g.canPlay(c) ? '' : 'disabled'}`) : ''}</div>` }).join('')}</div>` : ''
+  if (p?.stage === 'answer') return { key: 'answer', cls: 'cat-' + p.q.cat, html: `<p class="ask">${esc(p.q.ask)}</p><div class="row">${btn('respond', `${esc(p.q.cat === 'photo' ? 'Send it' : cap(p.truth))} <small>${n} → ${p.q.cat === 'photo' ? n : g.split(p.q, p.target).get(p.truth)?.length ?? n}</small>`, 'primary big', 'data-id="answer"')}${g.hand.includes('veto') ? btn('respond', 'Veto', 'big', 'data-id="veto"') : ''}${g.hand.includes('swap') && ['radar', 'match', 'measure', 'reach'].includes(p.q.cat) ? btn('respond', 'Swap', 'big', 'data-id="swap"') : ''}</div>${hand}` }
+  if (p) { S.keep ||= []; return { key: 'keep', html: `<p class="ask">Keep ${p.keep}</p><div class="hand">${p.cards.map((c, i) => cardFace(c, g, 'keep', i, S.keep.includes(i))).join('')}</div>` } }
+  return { key: 'hand', cls: hand ? '' : 'bare', html: hand }
 }
 
 // ---------- rules ----------
 
 const RULES = `<h2>Rules</h2><ol class="rules">
 <li>Dark areas are ruled out.</li>
-<li>Each ○ is a card the hider draws. Repeats cost double.</li>
+<li>Red cards on Ask go to the hider. Repeats cost double.</li>
 <li>Questions need a few minutes between them. Ride while you wait.</li>
 <li>Search a station, then find the hider on foot.</li>
 <li>Your time is the clock plus the hider’s bonus cards. Lowest wins.</li></ol>`
@@ -709,7 +861,7 @@ const RULES = `<h2>Rules</h2><ol class="rules">
 // ---------- input ----------
 
 const actions = {
-  map(id) { S.map = id; store.set('map', id); render(); board.peek(MAPS[id]) },
+  map(id) { S.map = id; store.set('map', id); render(); showMap() },
   level(id) { S.level = id; store.set('level', id); render() },
   seek() { start({ map: S.map, level: S.level, seed: newSeed() }) },
   daily() { start({ map: S.map, level: 'normal', seed: 'daily' + today(), daily: true }) },
@@ -720,12 +872,12 @@ const actions = {
   again() { S.g.human ? setupHide() : start({ map: S.map, level: S.g.level, seed: newSeed() }) },
   share() { copy(shareText(S.g), 'Result copied') },
   dare() { copy(link({ map: S.g.w.d.id, level: S.g.level, seed: S.g.seed, hider: S.g.hider, spot: S.z.spot }), 'Link copied') },
-  help() { S.wasRunning = S.run; S.run = false; dialog(`${RULES}<div class="row">${btn('close', 'Close', 'primary')}</div>`) },
+  help() { S.wasRunning = S.run; S.run = false; dialog(`${RULES}<div class="row">${btn('close', 'Close', 'primary')}${btn('mute', store.get('mute', false) ? 'Sound on' : 'Sound off')}</div>`) },
   close() { $('#dialog').close() },
-  mute() { store.set('mute', !store.get('mute', false)); hud() },
-  tab(id) { S.tab = id; if (id !== 'ask') { S.q = null; S.target = undefined } if (id === 'ask') S.run = false; S.sel = -1; drawAll(); render() },
-  q(id) { S.run = false; S.q = S.q?.id === id ? null : S.g.menu().find((q) => q.id === id); S.target = undefined; preview(); render() },
-  unq() { S.q = null; S.target = undefined; preview(); render() },
+  mute() { store.set('mute', !store.get('mute', false)); actions.help() },
+  lever, unq: drop, future(id) { hold(S.future === +id ? null : +id) },
+  drawer(id) { S.drawer = S.drawer === id ? null : id || null; S.dep = null; if (S.drawer) { S.q = null; S.sel = -1; S.legs = null } drawAll(); render() },
+  q(id) { setQuestion(variants(S.g, S.q.cat).find((q) => q.id === id), S.target) },
   ask,
   wait() { const g = S.g; const ev = g.advance(g.replyAt); live(); ev.length ? onEvents(ev) : (drawAll(), render(), save()) },
   giveup() { S.g.solve(null); S.g.phase === 'over' ? over() : (drawAll(), render()) },
@@ -735,11 +887,18 @@ const actions = {
   dep(id) { S.dep = S.dep === id ? null : id; const [t, i] = id.split(':').map(Number); board.set({ plan: S.dep ? legLines([{ trip: t, i, j: S.g.net.stops(t).length - 1 }], S.g) : [] }); render() },
   ride(id) { const [trip, i, j] = id.split(':').map(Number); travel([{ trip, i, j }]) },
   alight(id) { const g = S.g; g.go([{ trip: g.ride.trip, i: g.pos().i, j: +id }]); drawAll(); render() },
-  run() { S.run = !S.run; if (S.run) { S.q = null; S.sel = -1; S.legs = null; drawAll() } render() },
+  run() { S.run = !S.run; S.hold = false; if (S.run) { S.q = null; S.future = null; S.sel = -1; S.legs = null; drawAll() } render() },
   speed() { S.speed = { 1: 3, 3: 8, 8: 1 }[S.speed]; render() },
   skip, search,
-  clue(id) { const z = S.z, a = z.clue(id); if (a === null) return; if (id !== 'photo') toast(cap(a), `${plural(z.count(), 'spot')} left`, 'answer'); chime([523, 659]); drawZone(); render() },
-  shot(id) { const e = S.g.log[+id]; dialog(`${e.q.key === 'aerial' ? `<div class="shot full">${aerial(e.data.lat, e.data.lon, S.g.cfg.aerial)}</div>` : `<img class="full" src="${esc(e.data.url)}" alt="A photo taken near the hider’s station">`}<div class="row">${btn('close', 'Close', 'primary')}</div>`) },
+  clue(id) { S.clue = S.clue === id ? null : id; S.future = null; drawZone(); render() },
+  askclue: askClue,
+  shot(id) {
+    const g = S.g, e = g.log[+id], a = g.cfg.aerial
+    const [pic, credit] = e.q.key === 'board' ? [evidence(e, +id, g), ''] : e.q.key === 'aerial' ? [`<div class="shot full">${aerial(e.data.lat, e.data.lon, a)}</div>`, `Imagery: ${a.credit}`]
+      : [`<img class="full" src="${esc(e.data.url)}" alt="A photo taken near the hider’s station">`, `Photo: ${e.data.by}, ${e.data.licence}, Wikimedia Commons`]
+    dialog(`${pic}<div class="row"><small>${esc(credit)}</small>${btn('close', 'Close', 'primary')}</div>`)
+  },
+  spotshot() { dialog(`<div class="shot full">${spotPhoto(S.g, S.z)}</div><div class="row"><small>Imagery: ${esc(S.g.cfg.aerial.credit)}</small>${btn('close', 'Close', 'primary')}</div>`) },
   pick(id) { select(+id) },
   respond(id) { S.keep = []; S.g.respond(id); drawAll(); render() },
   keep(id) { const p = S.g.pending, i = +id; S.keep = S.keep.includes(i) ? S.keep.filter((x) => x !== i) : [...S.keep, i]; if (S.keep.length >= p.keep) { S.g.keep(S.keep); S.keep = []; S.run = true; S.think = true } drawAll(); render(); save() },
@@ -761,14 +920,26 @@ document.addEventListener('input', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.target.matches('input,textarea') || $('#dialog').open || guided()) return
   if (e.key === ' ' && S.g && ['play', 'watch'].includes(S.screen) && !e.target.matches('button')) { e.preventDefault(); actions.run() }
-  if (S.screen === 'play' && '123'.includes(e.key)) actions.tab(['ask', 'travel', 'log'][e.key - 1])
-  if (e.key === 'Escape' && S.screen === 'play') { S.q ? actions.unq() : S.sel >= 0 && actions.unsel() }
+  if (S.screen !== 'play' || S.g.curse.puzzle) return
+  const cat = Object.keys(CATS)[e.key - 1], all = S.q && variants(S.g, S.q.cat), step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+  if (cat) document.querySelector(`.lever[data-id=${cat}]`)?.click()
+  if (step && all) { e.preventDefault(); actions.q(all[(all.findIndex((q) => q.id === S.q.id) + step + all.length) % all.length].id) }
+  if (e.key === 'Enter' && S.q && !e.target.matches('button')) ask()
+  if (e.key === 'Escape') { S.q ? drop() : S.sel >= 0 ? actions.unsel() : S.drawer && actions.drawer() }
+})
+// Resting a mouse on an answer previews it; a tap or key press latches it.
+document.addEventListener('pointerover', (e) => {
+  if (e.pointerType !== 'mouse' || !S.g || !S.q && !S.clue) return
+  const b = e.target.closest?.('.balance button')
+  if (b || S.hovering) hold(b ? +b.dataset.id : null)
+  S.hovering = !!b
 })
 $('#dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close() })
 $('#dialog').addEventListener('close', () => { if (S.wasRunning) S.run = true; S.wasRunning = false })
 addEventListener('pagehide', save)
 addEventListener('hashchange', openLink)
 board.onStation = select
+board.onTap = tapMap
 board.map.on('error', (e) => console.warn('map:', e.error?.message))
 
 render()
@@ -776,5 +947,5 @@ requestAnimationFrame(frame)
 board.ready.then(async () => {
   $('.maplibregl-compact-show')?.classList.remove('maplibregl-compact-show')
   if (await openLink()) return
-  board.peek(MAPS[S.map])
+  showMap()
 })

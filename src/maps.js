@@ -53,10 +53,7 @@ export const MAPS = {
 /** Cards the hider draws per question, and how many they keep. */
 export const COST = { radar: [2, 1], thermo: [2, 1], match: [3, 1], measure: [3, 1], reach: [3, 1], whatif: [3, 1], tentacle: [4, 2], photo: [1, 1], 'photo:board': [3, 1] }
 
-export const CATS = {
-  radar: 'Radar', thermo: 'Closer?', whatif: 'What if', match: 'Same as me', measure: 'Compare',
-  reach: 'Reachable', tentacle: 'Closest', photo: 'Evidence',
-}
+export const CATS = { radar: 'Radar', thermo: 'Warmer', whatif: 'What if', match: 'Same', measure: 'Compare', reach: 'Reach', tentacle: 'Nearest', photo: 'Photo' }
 
 // The British timetable licence forbids redistribution, so that map only exists where its data was built.
 if (globalThis.location && !['localhost', '127.0.0.1'].includes(location.hostname)) delete MAPS.gb

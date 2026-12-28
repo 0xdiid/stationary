@@ -3,7 +3,8 @@ import { Map as GLMap, Marker, LngLatBounds } from '../vendor/maplibre-gl.mjs'
 import { decode, dist } from './net.js'
 import { MAPS } from './maps.js'
 
-const INK = '#1b2440', DUSK = '#2e3b63', LAND = '#eef2e4', SEA = '#b9d6e6', PAPER = '#dfe6ea'
+export const DUSK = '#2e3b63'
+const INK = '#1b2440', LAND = '#eef2e4', SEA = '#b9d6e6', PAPER = '#dfe6ea'
 export const SPLIT = ['#ffb81c', '#3f7de0', '#e2527c', '#22a884', '#8b5fd3', '#f07f3c', '#5bb5d6', '#a8a13a']
 const FONT = ['Noto Sans Regular'], BOLD = ['Noto Sans Bold']
 const name = ['coalesce', ['get', 'name:latin'], ['get', 'name']]
@@ -38,7 +39,7 @@ const style = {
     { id: 'mask', type: 'fill', source: 'mask', paint: { 'fill-color': PAPER, 'fill-opacity': by(7, 0.82, 13, 0.6) } },
     omt('border', 'line', 'boundary', { 'line-color': '#7c88a3', 'line-width': by(4, 0.7, 10, 1.4), 'line-dasharray': [3, 2] }, { filter: ['all', ['<=', ['coalesce', ['get', 'admin_level'], 99], 4], ['!=', ['get', 'maritime'], 1]] }),
     { id: 'dusk', type: 'fill', source: 'cells', paint: { 'fill-color': DUSK, 'fill-opacity': by(12, ['*', ['coalesce', ['feature-state', 'dark'], 0], 0.66], 15, ['*', ['coalesce', ['feature-state', 'dark'], 0], 0.25]), 'fill-antialias': false } },
-    { id: 'tint', type: 'fill', source: 'cells', paint: { 'fill-color': ['coalesce', ['feature-state', 'tint'], INK], 'fill-opacity': ['case', ['==', ['typeof', ['feature-state', 'tint']], 'string'], 0.5, 0] } },
+    { id: 'tint', type: 'fill', source: 'cells', paint: { 'fill-color': ['coalesce', ['feature-state', 'tint'], INK], 'fill-opacity': ['case', ['==', ['typeof', ['feature-state', 'tint']], 'string'], ['case', ['==', ['feature-state', 'tint'], DUSK], 0.72, 0.55], 0] } },
     { id: 'track-case', type: 'line', source: 'track', paint: { 'line-color': '#ffffff', 'line-opacity': 0.55, 'line-width': by(5, 1.4, 9, 3, 13, 6) } },
     { id: 'track', type: 'line', source: 'track', paint: { 'line-color': ['get', 'c'], 'line-opacity': 0.85, 'line-width': by(5, 0.6, 9, 1.5, 13, 3.2) } },
     { id: 'trail', type: 'line', source: 'trail', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': INK, 'line-width': by(5, 2.5, 12, 5), 'line-opacity': 0.75 } },
@@ -50,7 +51,7 @@ const style = {
       'circle-stroke-color': INK, 'circle-stroke-width': by(5, ['case', ['==', ['feature-state', 'out'], true], 0, 0.7], 10, ['case', ['==', ['feature-state', 'out'], true], 0, 1.8]),
     } },
     { id: 'hint-fill', type: 'fill', source: 'hint', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#ffb81c', 'fill-opacity': 0.08 } },
-    { id: 'hint', type: 'line', source: 'hint', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': INK, 'line-width': 2, 'line-dasharray': [2, 1.6] } },
+    { id: 'hint', type: 'line', source: 'hint', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': INK, 'line-width': 3.5 } },
     { id: 'hint-point', type: 'circle', source: 'hint', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-radius': 5, 'circle-color': INK, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } },
     { id: 'hint-label', type: 'symbol', source: 'hint', filter: ['==', ['geometry-type'], 'Point'], layout: { 'text-field': ['get', 'name'], 'text-font': BOLD, 'text-size': 11.5, 'text-offset': [0, 1.1], 'text-anchor': 'top' }, paint: { 'text-color': INK, 'text-halo-color': '#fff', 'text-halo-width': 1.6 } },
     { id: 'zone-edge', type: 'line', source: 'zone', filter: ['==', ['get', 'k'], 'edge'], paint: { 'line-color': '#7c88a3', 'line-width': 2, 'line-opacity': 0.5 } },
@@ -61,7 +62,7 @@ const style = {
     omt('sea-name', 'symbol', 'water_name', { 'text-color': '#4f7f9c' }, { layout: { 'text-field': name, 'text-font': ['Noto Sans Italic'], 'text-size': 12 } }),
     omt('place', 'symbol', 'place', { 'text-color': '#3b4662', 'text-halo-color': 'rgba(255,255,255,.85)', 'text-halo-width': 1.5 }, { maxzoom: 12, filter: ['match', ['get', 'class'], ['city', 'town'], true, false], layout: { 'text-field': name, 'text-font': FONT, 'text-size': by(5, 11, 10, 14), 'symbol-sort-key': ['get', 'rank'] } }),
     { id: 'station-name', type: 'symbol', source: 'stations', minzoom: 9.5, layout: { 'text-field': ['get', 'name'], 'text-font': BOLD, 'text-size': by(9, 10.5, 14, 13), 'text-anchor': 'top', 'text-offset': [0, 0.7], 'text-optional': true, 'symbol-sort-key': ['-', 0, ['get', 'busy']] }, paint: { 'text-color': INK, 'text-halo-color': '#fff', 'text-halo-width': 1.7 } },
-    { id: 'zone-node', type: 'circle', source: 'zone', filter: ['==', ['get', 'k'], 'node'], paint: { 'circle-color': ['case', ['get', 'on'], '#ffb81c', '#8d97b3'], 'circle-radius': ['case', ['get', 'on'], 5.5, 2.5], 'circle-stroke-color': INK, 'circle-stroke-width': ['case', ['get', 'on'], 1.4, 0], 'circle-opacity': ['case', ['get', 'on'], 1, 0.6] } },
+    { id: 'zone-node', type: 'circle', source: 'zone', filter: ['==', ['get', 'k'], 'node'], paint: { 'circle-color': ['case', ['get', 'on'], ['get', 'c'], '#8d97b3'], 'circle-radius': ['case', ['get', 'on'], 7, 2.5], 'circle-stroke-color': INK, 'circle-stroke-width': ['case', ['get', 'on'], 1.4, 0], 'circle-opacity': ['case', ['get', 'on'], 1, 0.6] } },
   ],
 }
 
@@ -74,9 +75,10 @@ export class Board {
     this.map.keyboard.disableRotation()
     this.ready = new Promise((r) => this.map.once('load', r))
     this.shade = new Map()
-    this.onStation = this.onPoint = null
+    this.onStation = this.onPoint = this.onTap = null
     this.map.on('click', (e) => {
       if (this.onPoint) return this.onPoint(e.lngLat)
+      if (this.onTap?.(e.lngLat)) return
       const s = this.pick(e.point)
       if (s >= 0) this.onStation?.(s)
     })
@@ -94,11 +96,19 @@ export class Board {
     return b
   }
 
+  /** The part of the screen no plate covers. */
   pad() {
-    const p = document.getElementById('panel')?.getBoundingClientRect(), W = innerWidth, H = innerHeight
-    if (!p || !p.width) return 40
-    return W < 760 ? { top: 70, left: 24, right: 24, bottom: Math.min(H * 0.62, H - p.top + 16) } : { top: 110, bottom: 50, right: 60, left: p.right + 40 }
+    const box = (id) => { const e = document.getElementById(id), b = e && !e.hidden && e.getBoundingClientRect(); return b && b.height ? b : null }
+    const small = innerWidth < 760, bench = box('bench'), top = Math.max(box('plate')?.bottom ?? 0, box('hud')?.bottom ?? 0), d = box('drawer')
+    const bottom = bench ? innerHeight - bench.top : 0
+    return { top: Math.min(top + 24, innerHeight * 0.3), bottom: Math.min(bottom + 24, innerHeight * 0.55), left: d && !small ? d.right + 30 : small ? 26 : 70, right: small ? 26 : 70 }
   }
+  inside(lon, lat, m = 0) { const p = this.pad(), q = this.map.project([lon, lat]); return q.x > p.left - m && q.x < innerWidth - p.right + m && q.y > p.top - m && q.y < innerHeight - p.bottom + m }
+  /** Bring stations into view, unless most of them already are. */
+  reveal(list, max) { if (list.filter((s) => this.inside(this.net.lon[s], this.net.lat[s], 20)).length < list.length * 0.85) this.fitStations(list, max) }
+  follow(lon, lat) { if (!this.map.isMoving() && !this.inside(lon, lat)) this.map.easeTo({ center: [lon, lat], padding: { top: 0, bottom: 0, left: 0, right: 0 }, duration: reduced ? 0 : 700 }) }
+  nearest({ lng, lat }) { let b = 0, bd = 1e12; for (let s = 0; s < this.net.n; s++) { const q = dist(this.net.lat[s], this.net.lon[s], lat, lng); if (q < bd) { bd = q; b = s } } return b }
+
   fit(points, max = 13) {
     if (!points.length) return
     const b = new LngLatBounds()
@@ -181,7 +191,8 @@ export class Board {
     if (h?.between) {
       const [a, b] = h.between, m = { lat: (a.lat + b.lat) / 2, lon: (a.lon + b.lon) / 2 }, k = Math.cos(m.lat * Math.PI / 180)
       const dx = (b.lon - a.lon) * k, dy = b.lat - a.lat, L = Math.hypot(dx, dy) || 1, R = 9
-      f.push(line([[m.lon - (dy / L) * R / k, m.lat + (dx / L) * R], [m.lon + (dy / L) * R / k, m.lat - (dx / L) * R]]))
+      // Many short pieces: one long one would miss the midpoint, because the projection stretches with latitude.
+      f.push(line(Array.from({ length: 121 }, (_, i) => { const t = ((i - 60) / 60) * R; return [m.lon - (dy / L) * t / k, m.lat + (dx / L) * t] })))
     }
     for (const [n, lat, lon] of h?.points || []) f.push(point(lon, lat, { name: n }))
     this.map.getSource('hint').setData(fc(f))
@@ -197,18 +208,42 @@ export class Board {
     }
     this.markers[key].setLngLat([lon, lat])
   }
-  clearMarkers() { for (const k in this.markers) this.marker(k) }
+  clearMarkers() { for (const k in this.markers) this.marker(k); this.handle(null) }
+
+  /** The grip that reshapes a question on the map. at: {lat, lon} or {lat, lon, r} for a ring. */
+  handle(at, onDrag) {
+    if (!at) { this.grip?.remove(); this.grip = null; return }
+    if (this.dragging) return
+    if (!this.grip) {
+      const el = document.createElement('div')
+      el.className = 'pin grip'
+      this.grip = new Marker({ element: el, anchor: 'center', draggable: true }).setLngLat([at.lon, at.lat]).addTo(this.map)
+      this.grip.on('dragstart', () => { this.dragging = true })
+      this.grip.on('drag', () => this.onGrip(this.grip.getLngLat()))
+      this.grip.on('dragend', () => { this.dragging = false; this.onGrip(this.grip.getLngLat(), true) })
+    }
+    this.onGrip = onDrag
+    this.grip.getElement().classList.toggle('ring', !!at.r)
+    this.grip.setLngLat(at.r ? this.onRing(at) : [at.lon, at.lat])
+  }
+  /** A point on the ring that is on screen, if there is one. */
+  onRing({ lat, lon, r }) {
+    const at = (deg) => { const a = (deg * Math.PI) / 180, la = lat + (Math.sin(a) * r) / 110574; return [lon + (Math.cos(a) * r) / (111320 * Math.cos((((lat + la) / 2) * Math.PI) / 180)), la] }
+    const spots = [0, 180, 30, 150, -30, 210, 60, 120, 90, -60, 240, -90].map(at)
+    return spots.find((p) => this.inside(...p)) || spots[0]
+  }
 
   // ----- the endgame -----
 
-  zone(z, s) {
+  /** colours: node -> colour, for previewing a clue. */
+  zone(z, s, colours) {
     if (!z) { this.map.getSource('zone').setData(empty); return }
     const ll = this.zoneLL(s), f = [], ring = []
     for (let i = 0; i <= 72; i++) ring.push(ll(402 * Math.cos((i / 36) * Math.PI), 402 * Math.sin((i / 36) * Math.PI)))
     f.push(line(ring, { k: 'ring' }))
     z.adj.forEach((es, a) => es.forEach(([b]) => a < b && f.push(line([ll(z.x[a], z.y[a]), ll(z.x[b], z.y[b])], { k: 'edge' }))))
     if (z.path.length > 1) f.push(line(z.path.map((i) => ll(z.x[i], z.y[i])), { k: 'walked' }))
-    for (let i = 0; i < z.n; i++) f.push(point(...ll(z.x[i], z.y[i]), { k: 'node', on: !!z.cand[i] }))
+    for (let i = 0; i < z.n; i++) f.push(point(...ll(z.x[i], z.y[i]), { k: 'node', on: !!z.cand[i], c: colours?.[i] || '#ffb81c' }))
     this.map.getSource('zone').setData(fc(f))
   }
   zoneLL(s) { const la = this.net.lat[s], lo = this.net.lon[s], k = 111320 * Math.cos((la * Math.PI) / 180); return (x, y) => [lo + x / k, la + y / 110570] }

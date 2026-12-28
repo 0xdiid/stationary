@@ -13,9 +13,16 @@
 </head>
 <body>
   <div id="map" aria-label="Map"></div>
+  <section id="plate"></section>
   <header id="hud" hidden></header>
-  <main id="panel"></main>
-  <div id="tip" role="status" hidden></div>
+  <aside id="pins" aria-label="Evidence"></aside>
+  <aside id="drawer" hidden></aside>
+  <main id="bench">
+    <div id="tip" role="status" hidden></div>
+    <div id="tray"></div>
+    <nav id="frame" aria-label="Questions" hidden></nav>
+  </main>
+  <div id="reveal" role="status"></div>
   <div id="toasts" role="status" aria-live="polite"></div>
   <dialog id="dialog"></dialog>
   <script type="module" src="src/main.js"></script>
