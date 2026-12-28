@@ -5,6 +5,7 @@ export default async () => {
   const st = window.stationary, S = st.S, c = (q) => document.querySelector(q)?.click()
   navigator.clipboard.writeText = async () => {}
   const t0 = performance.now(); let k = 0
+  c('[data-act=home]'); await w(300)
   const maps = [...document.querySelectorAll('[data-act=map]')].map((e) => e.dataset.id)
   while (performance.now() - t0 < 85000) {
     if (S.screen === 'home' || S.screen === 'over') {
