@@ -56,12 +56,12 @@ const style = {
     { id: 'zone-edge', type: 'line', source: 'zone', filter: ['==', ['get', 'k'], 'edge'], paint: { 'line-color': '#7c88a3', 'line-width': 2, 'line-opacity': 0.5 } },
     { id: 'zone-ring', type: 'line', source: 'zone', filter: ['==', ['get', 'k'], 'ring'], paint: { 'line-color': INK, 'line-width': 2.5, 'line-dasharray': [2, 1.6] } },
     { id: 'zone-walked', type: 'line', source: 'zone', filter: ['==', ['get', 'k'], 'walked'], layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': INK, 'line-width': 5, 'line-opacity': 0.7 } },
-    { id: 'zone-node', type: 'circle', source: 'zone', filter: ['==', ['get', 'k'], 'node'], paint: { 'circle-color': ['case', ['get', 'on'], '#ffb81c', '#8d97b3'], 'circle-radius': ['case', ['get', 'on'], 5.5, 2.5], 'circle-stroke-color': INK, 'circle-stroke-width': ['case', ['get', 'on'], 1.4, 0], 'circle-opacity': ['case', ['get', 'on'], 1, 0.6] } },
     omt('road-name', 'symbol', 'transportation_name', { 'text-color': '#4b566f', 'text-halo-color': '#fff', 'text-halo-width': 1.5 }, { minzoom: 13.5, layout: { 'symbol-placement': 'line', 'text-field': name, 'text-font': FONT, 'text-size': 11.5 } }),
     omt('poi', 'symbol', 'poi', { 'text-color': '#6a5a34', 'text-halo-color': '#fff', 'text-halo-width': 1.4 }, { minzoom: 15.4, layout: { 'text-field': name, 'text-font': FONT, 'text-size': 10.5, 'text-max-width': 7 } }),
     omt('sea-name', 'symbol', 'water_name', { 'text-color': '#4f7f9c' }, { layout: { 'text-field': name, 'text-font': ['Noto Sans Italic'], 'text-size': 12 } }),
     omt('place', 'symbol', 'place', { 'text-color': '#3b4662', 'text-halo-color': 'rgba(255,255,255,.85)', 'text-halo-width': 1.5 }, { maxzoom: 12, filter: ['match', ['get', 'class'], ['city', 'town'], true, false], layout: { 'text-field': name, 'text-font': FONT, 'text-size': by(5, 11, 10, 14), 'symbol-sort-key': ['get', 'rank'] } }),
     { id: 'station-name', type: 'symbol', source: 'stations', minzoom: 9.5, layout: { 'text-field': ['get', 'name'], 'text-font': BOLD, 'text-size': by(9, 10.5, 14, 13), 'text-anchor': 'top', 'text-offset': [0, 0.7], 'text-optional': true, 'symbol-sort-key': ['-', 0, ['get', 'busy']] }, paint: { 'text-color': INK, 'text-halo-color': '#fff', 'text-halo-width': 1.7 } },
+    { id: 'zone-node', type: 'circle', source: 'zone', filter: ['==', ['get', 'k'], 'node'], paint: { 'circle-color': ['case', ['get', 'on'], '#ffb81c', '#8d97b3'], 'circle-radius': ['case', ['get', 'on'], 5.5, 2.5], 'circle-stroke-color': INK, 'circle-stroke-width': ['case', ['get', 'on'], 1.4, 0], 'circle-opacity': ['case', ['get', 'on'], 1, 0.6] } },
   ],
 }
 
@@ -193,7 +193,7 @@ export class Board {
     if (!this.markers[key]) {
       const el = document.createElement('div')
       el.className = `pin pin-${kind}`
-      this.markers[key] = new Marker({ element: el, anchor: kind === 'me' ? 'center' : 'bottom' }).setLngLat([lon, lat]).addTo(this.map)
+      this.markers[key] = new Marker({ element: el, anchor: kind === 'me' || kind === 'aim' ? 'center' : 'bottom' }).setLngLat([lon, lat]).addTo(this.map)
     }
     this.markers[key].setLngLat([lon, lat])
   }

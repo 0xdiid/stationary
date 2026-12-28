@@ -19,14 +19,14 @@ export const poiName = (k) => POI[k] || k.replace(/_/g, ' ')
 
 const FACT = {
   elev: ['altitude', 'Is your station higher up than mine?', 'Higher', 'Not higher'],
-  temp: ['July temperature', 'Is it warmer at your station than at mine?', 'Warmer', 'Not warmer'],
-  rain: ['July rainfall', 'Does it rain more at your station than at mine?', 'Wetter', 'Not wetter'],
-  coast: ['distance to the sea', 'Are you further from the sea than me?', 'Further', 'Not further'],
-  border: ['distance to the border', 'Are you further from the border than me?', 'Further', 'Not further'],
-  lake: ['distance to a lake', 'Are you further from a lake than me?', 'Further', 'Not further'],
-  busy: ['trains per day', 'Does your station get more trains than mine?', 'Busier', 'Not busier'],
-  name: ['length of station name', 'Is your station’s name longer than mine?', 'Longer', 'Not longer'],
-  'poi:airport': ['distance to an airport', 'Are you further from an airport than me?', 'Further', 'Not further'],
+  temp: ['July heat', 'Is it warmer at your station than at mine?', 'Warmer', 'Not warmer'],
+  rain: ['July rain', 'Does it rain more at your station than at mine?', 'Wetter', 'Not wetter'],
+  coast: ['to the sea', 'Are you further from the sea than me?', 'Further', 'Not further'],
+  border: ['to the border', 'Are you further from the border than me?', 'Further', 'Not further'],
+  lake: ['to a lake', 'Are you further from a lake than me?', 'Further', 'Not further'],
+  busy: ['trains a day', 'Does your station get more trains than mine?', 'Busier', 'Not busier'],
+  name: ['name length', 'Is your station’s name longer than mine?', 'Longer', 'Not longer'],
+  'poi:airport': ['to airport', 'Are you further from an airport than me?', 'Further', 'Not further'],
 }
 
 export function fmtDist(m, unit) {
@@ -61,18 +61,18 @@ export function prepare(net) {
 // ---------- the hider's deck ----------
 
 export const CARDS = {
-  time: { name: 'Time bonus', text: 'Counts if it is still in the hider’s hand at the end.' },
-  double: { name: 'Double', text: 'Counts as a copy of the hider’s best time bonus.' },
-  veto: { name: 'Veto', text: 'Refuse to answer a question.' },
-  swap: { name: 'Swap', text: 'Answer a different random question of the same kind instead.' },
-  move: { name: 'Move', text: 'Give up this station and run to a new one. The seeker learns where the hider was.' },
-  doors: { name: 'Jammed doors', curse: 1, text: 'Roll two dice at the next 3 boardings. Under 6 and the train leaves without you.' },
-  uturn: { name: 'Wrong train', curse: 1, text: 'Get off at the next stop, wherever it is.' },
-  blank: { name: 'Mind blank', curse: 1, text: 'One kind of question is unavailable for a while.' },
-  greedy: { name: 'Greedy hands', curse: 1, text: 'The hider draws one extra card on each of the next 3 questions.' },
-  quiet: { name: 'Quiet carriage', curse: 1, text: 'No questions while riding for a while.' },
-  ticket: { name: 'Lost ticket', curse: 1, text: 'You cannot board anything until you find it.' },
-  puzzle: { name: 'Scrambled sign', curse: 1, text: 'Unscramble a station name before you can ask again.' },
+  time: { name: 'Time bonus', text: 'Added to the final time.' },
+  double: { name: 'Double', text: 'Copies the best time bonus.' },
+  veto: { name: 'Veto', text: 'Refuse a question.' },
+  swap: { name: 'Swap', text: 'Answer a different question of the same kind.' },
+  move: { name: 'Move', text: 'Run to a new station. The old one is revealed.' },
+  doors: { name: 'Jammed doors', curse: 1, text: 'Next 3 trains: roll 6 or more on two dice to board.' },
+  uturn: { name: 'Wrong train', curse: 1, text: 'Get off at the next stop.' },
+  blank: { name: 'Mind blank', curse: 1, text: 'Blocks one kind of question.' },
+  greedy: { name: 'Greedy hands', curse: 1, text: 'Next 3 questions cost an extra card.' },
+  quiet: { name: 'Quiet carriage', curse: 1, text: 'No questions while riding.' },
+  ticket: { name: 'Lost ticket', curse: 1, text: 'No boarding for a while.' },
+  puzzle: { name: 'Scrambled sign', curse: 1, text: 'Unscramble a station name to ask again.' },
 }
 const DECK = [['time0', 25], ['time1', 15], ['time2', 10], ['time3', 3], ['time4', 2], ['double', 3], ['veto', 5], ['swap', 5], ['move', 1],
   ['doors', 4], ['uturn', 4], ['blank', 5], ['greedy', 4], ['quiet', 4], ['ticket', 4], ['puzzle', 5]]
@@ -93,9 +93,9 @@ export function bonus(hand, cfg) {
 // ---------- the game ----------
 
 export const LEVELS = {
-  easy: ['Relaxed', 'The hider picks somewhere easy to get to and never plays curses.'],
-  normal: ['Standard', 'The hider can be anywhere and plays the full deck.'],
-  hard: ['Ruthless', 'The hider picks awkward stations and can move once.'],
+  easy: ['Relaxed', 'Easy stations, no curses.'],
+  normal: ['Standard', 'Any station, full deck.'],
+  hard: ['Ruthless', 'Awkward stations, no map previews, can move once.'],
 }
 export const HAND = 6
 
@@ -278,26 +278,26 @@ export class Game {
       let draw = d * 2 ** (this.asked[id] || 0)
       if (this.discount(cat, p)) draw = Math.max(1, draw - 1)
       if (this.curse.greedy > 0) draw++
-      out.push({ id, cat, key, title, ask, draw, keep: Math.min(keep, draw), off: extra.off || this.blocked(cat), ...extra.more })
+      out.push({ id, cat, key, title, ask, draw, keep: Math.min(keep, draw), na: !!extra.off, off: extra.off || this.blocked(cat), ...extra.more })
     }
     for (const r of cfg.radar) add('radar', r, fmtDist(r, u), `Are you within ${fmtDist(r, u)} of me?`)
     const spots = this.trail.filter((x, i) => dist(x.lat, x.lon, p.lat, p.lon) >= cfg.thermo && this.trail.findIndex((y) => y.s === x.s) === i).slice(-6).reverse()
     for (const x of spots) add('thermo', x.s, x.name, `Am I closer to you now than I was at ${x.name}?`)
     if (!spots.length) add('thermo', 'none', `Travel ${fmtDist(cfg.thermo, u)} first`, '', { off: `Get at least ${fmtDist(cfg.thermo, u)} from an earlier stop` })
-    add('whatif', 'pick', 'Pick a station', 'If I went there, would I be closer to you?')
+    add('whatif', 'pick', 'I went to…', 'If I went there, would I be closer to you?')
     for (const k of cfg.match) {
       const [a, b] = k.split(':')
       if (k === 'direct') add('match', k, 'Direct train', `Does any train stop at both your station and ${net.names[p.s]}?`)
       else if (a === 'adm') { const mine = this.w.d.adm[b][p.s]; add('match', k, cap(b), b === 'language' ? `Is your region ${mine}-speaking, like mine?` : `Is your ${b} ${mine}, like mine?`) }
-      else { const i = this.w.near[b][p.s]; if (i >= 0) add('match', k, `Nearest ${poiName(b)}`, `Is your nearest ${poiName(b)} also ${this.w.d.pois[b][i][0]}?`) }
+      else { const i = this.w.near[b][p.s]; if (i >= 0) add('match', k, cap(poiName(b)), `Is your nearest ${poiName(b)} also ${this.w.d.pois[b][i][0]}?`) }
     }
     for (const k of cfg.measure) add('measure', k, cap(FACT[k][0]), FACT[k][1], { more: { mine: this.w.facts[k][p.s] } })
-    for (const m of cfg.reach) add('reach', m, `${m} minutes`, `If I set off now, could I reach your station within ${m} minutes?`)
+    for (const m of cfg.reach) add('reach', m, `${m} min`, `If I set off now, could I reach your station within ${m} minutes?`)
     for (const [k, r] of cfg.tentacle) {
       const n = this.around(k, r, p).length
-      add('tentacle', k, `${cap(poiName(k))}s within ${fmtDist(r, u)}`, `Of the ${n} ${poiName(k)}s within ${fmtDist(r, u)} of me, which is closest to you?`, { off: n < 2 && `Fewer than two within ${fmtDist(r, u)}` })
+      add('tentacle', k, `${cap(poiName(k))}`, `Of the ${n} ${poiName(k)}s within ${fmtDist(r, u)} of me, which is closest to you?`, { off: n < 2 && `Fewer than two within ${fmtDist(r, u)}` })
     }
-    const ph = { street: ['Photo near your station', 'Send me a photo taken near your station.'], aerial: ['Aerial view', 'Send me your station from above.'], board: ['Departure board', 'Send me your departure board with the destinations hidden.'] }
+    const ph = { street: ['Street photo', 'Send me a photo taken near your station.'], aerial: ['Aerial view', 'Send me your station from above.'], board: ['Departure board', 'Send me your departure board with the destinations hidden.'] }
     for (const k of cfg.photo) add('photo', k, ...ph[k])
     return out
   }
@@ -309,7 +309,7 @@ export class Game {
   blocked(cat) {
     const c = this.curse
     if (c.puzzle) return 'Unscramble the sign first'
-    if (this.replyAt > this.t) return `The hider can take another question at ${clock(this.replyAt)}`
+    if (this.replyAt > this.t) return `Next question at ${clock(this.replyAt)}`
     if (c.blank && c.blank.cat === cat && c.blank.until > this.t) return `Mind blank until ${clock(c.blank.until)}`
     if (this.ride && c.quiet > this.t) return `Quiet carriage until ${clock(c.quiet)}`
     return false
@@ -466,11 +466,11 @@ export class Game {
     if (c === 'doors') k.doors = 3
     if (c === 'greedy') k.greedy = 3
     if (c === 'quiet') { k.quiet = until + cfg.stuck * 60; text = `No questions while riding until ${clock(k.quiet)}.` }
-    if (c === 'ticket') { k.ticket = until; text = `You cannot board anything until ${clock(until)}.` }
+    if (c === 'ticket') { k.ticket = until; text = `No boarding until ${clock(until)}.` }
     if (c === 'blank') {
       const cats = ['radar', 'thermo', 'whatif', 'match', 'measure', 'reach', 'tentacle'], cat = cats[(this.r() * cats.length) | 0]
       k.blank = { cat, until: until + cfg.stuck * 120 }
-      text = `One kind of question is unavailable until ${clock(k.blank.until)}.`
+      text = `Blocks one kind of question until ${clock(k.blank.until)}.`
     }
     if (c === 'uturn') { this.ride.j = this.pos().i + 1; this.plan = [] }
     if (c === 'puzzle') {
@@ -487,7 +487,7 @@ export class Game {
       this.hand = this.hand.filter((x) => !isTime(x)) // the price of running
       this.cand.fill(0)
       for (const s of opts) this.cand[s] = 1
-      text = `The hider was at ${this.net.names[old]} and has moved. They are now within ${cfg.stuck * 3} minutes of there.`
+      text = `The hider left ${this.net.names[old]}. They are within ${cfg.stuck * 3} minutes of it.`
       this.say('move', text, { from: old })
       return true
     }

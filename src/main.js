@@ -4,6 +4,7 @@ import { Game, prepare, hash, clock, cap, fmtDist, cardInfo, isTime, bonus, CARD
 import { Zone, CLUES } from './zone.js'
 import { botDecide, botStep, zoneStep } from './bot.js'
 import { Board, SPLIT } from './map.js'
+import { TUTORIAL, STEPS, stepOf } from './tutorial.js'
 
 const $ = (q) => document.querySelector(q)
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
@@ -42,16 +43,21 @@ async function openWorld(id) {
 const today = () => new Date().toLocaleDateString('en-CA')
 const newSeed = () => Math.random().toString(36).slice(2, 8)
 
-async function start({ map, level, seed, hider, spot, daily, challenge }) {
+const guided = () => !!S.g && !!S.opts?.tutorial
+async function tutorial() {
+  const w = await openWorld(TUTORIAL.map)
+  if (w) start({ ...TUTORIAL, hider: w.net.names.indexOf(TUTORIAL.station) }); else render()
+}
+async function start({ map, level, seed, hider, spot, daily, challenge, tutorial }) {
   const w = await openWorld(map)
   if (!w) return render()
-  S.opts = { map, level, seed, hider: hider ?? null, spot: spot ?? null, daily, challenge }
+  S.opts = { map, level, seed, hider: hider ?? null, spot: spot ?? null, daily, challenge, tutorial }
   enter(new Game(w, S.opts))
   chime([392, 523, 659])
 }
 function enter(g) {
   resetBoard()
-  Object.assign(S, { g, screen: g.human ? 'watch' : 'play', tab: 'ask', sel: -1, q: null, target: undefined, pick: null, run: g.human, z: null, par: null, cat: null })
+  Object.assign(S, { g, screen: g.human ? 'watch' : 'play', tab: 'ask', sel: -1, q: null, target: undefined, pick: null, run: g.human, z: null, par: null, cat: null, started: false })
   board.dusk(g.cand, null)
   drawAll()
   render()
@@ -61,6 +67,7 @@ function enter(g) {
 function resetBoard() { board.clearMarkers(); board.tint(null); board.hint(null); board.zone(null); board.detail(false); board.set({ trail: [], plan: [] }) }
 function goHome() {
   save()
+  if (guided()) store.set('taught', true)
   resetBoard()
   Object.assign(S, { screen: 'home', g: null, z: null, run: false, busy: null, q: null, pick: null })
   if (board.net) board.dusk(new Uint8Array(board.net.n).fill(1), null)
@@ -68,12 +75,12 @@ function goHome() {
   render()
   board.peek(MAPS[S.map])
 }
-function save() { if (S.g && S.screen !== 'over' && S.g.phase !== 'over') store.set('save', { game: S.g.save(), opts: S.opts }) }
+function save() { if (S.g && !guided() && S.screen !== 'over' && S.g.phase !== 'over') store.set('save', { game: S.g.save(), opts: S.opts }) }
 async function resume() {
   const s = store.get('save')
   const w = s && await openWorld(s.game.map)
   if (!w) return render()
-  if (w.d.date !== s.game.date || w.net.n <= s.game.hider) { store.del('save'); toast('That game used an older timetable', 'It cannot be resumed. Start a new one.'); return render() }
+  if (w.d.date !== s.game.date || w.net.n <= s.game.hider) { store.del('save'); toast('Saved game expired', 'The timetable changed.'); return render() }
   S.opts = s.opts
   S.map = s.game.map
   enter(Game.restore(w, s.game))
@@ -88,7 +95,7 @@ async function openLink() {
   const [hider, spot] = unpack(seed, code), w = await openWorld(map)
   if (!w) return false
   const zd = w.hideable.includes(hider) && await zoneData(map, hider).catch(() => null)
-  if (!zd || spot >= zd.n.length / 2) { toast('That challenge link is damaged', 'Ask for a fresh copy of it.', 'bad'); return false }
+  if (!zd || spot >= zd.n.length / 2) { toast('Broken link', 'Ask for a new one.', 'bad'); return false }
   S.map = map
   S.screen = 'home'
   S.invite = { map, level, seed, hider, spot, challenge: true }
@@ -120,10 +127,10 @@ function pass(to) {
 function onEvents(ev) {
   const g = S.g
   for (const e of ev) {
-    if (e.type === 'board' && e.delay) toast('Running late', `This train is ${e.delay / 60} minutes behind the timetable.`, 'bad')
-    if (e.type === 'missed') toast('Missed connection', 'It left before you got there. Pick another train.', 'bad')
-    if (e.type === 'ticket') toast('No ticket', `You can board again from ${clock(g.curse.ticket)}.`, 'bad')
-    if (e.type === 'doors') toast(`Rolled ${e.a} and ${e.b}`, 'The doors stayed shut. You need 6 or more to board.', 'bad')
+    if (e.type === 'board' && e.delay) toast(`${e.delay / 60} minutes late`, '', 'bad')
+    if (e.type === 'missed') toast('Missed connection', '', 'bad')
+    if (e.type === 'ticket') toast('Lost ticket', `No boarding until ${clock(g.curse.ticket)}.`, 'bad')
+    if (e.type === 'doors') toast(`Rolled ${e.a} and ${e.b}`, 'Doors stayed shut. You need 6.', 'bad')
     if (e.type === 'over') return over()
   }
   if (g.human) S.think = true
@@ -156,7 +163,7 @@ function live() {
   if (b) b.style.width = `${Math.min(100, ((t - g.cfg.seekAt) / (g.cfg.deadline - g.cfg.seekAt)) * 100)}%`
   if (g.ride) {
     const n = g.ride.calls[p.i + 1], el = $('#next')
-    if (el && n) el.textContent = `Next stop ${g.net.names[n.s]}, ${clock(n.arr + g.ride.delay)}`
+    if (el && n) el.textContent = `${clock(n.arr + g.ride.delay)} ${g.net.names[n.s]}`
   }
 }
 function legLines(legs, g) {
@@ -213,6 +220,7 @@ function chime(notes) {
   } catch { /* no audio, no problem */ }
 }
 function toast(title, text = '', kind = '') {
+  if (guided() && kind !== 'bad') return // the tutorial tip says it instead
   const el = document.createElement('div')
   el.className = `toast ${kind}`
   el.innerHTML = `<strong>${esc(title)}</strong>${text ? `<span>${esc(text)}</span>` : ''}`
@@ -238,7 +246,7 @@ function factRows(g, s) {
   if (f.temp) r.push(['July high', `${f.temp[s]}°C`], ['July rain', `${f.rain[s]} mm`])
   for (const k of ['coast', 'lake', 'border']) if (f[k]) r.push([{ coast: 'To the sea', lake: 'To a lake', border: 'To the border' }[k], fmtDist(f[k][s], u)])
   r.push(['Trains a day', net.departures[s]])
-  return `<dl class="facts">${r.map(([a, b]) => `<div><dt>${esc(a)}</dt><dd>${esc(b)}</dd></div>`).join('')}</dl>`
+  return `<details class="more" ${S.facts ? 'open' : ''}><summary>Station facts</summary><dl class="facts">${r.map(([a, b]) => `<div><dt>${esc(a)}</dt><dd>${esc(b)}</dd></div>`).join('')}</dl></details>`
 }
 
 // ---------- screens ----------
@@ -247,57 +255,68 @@ function render() {
   const focus = document.activeElement?.dataset?.act ? [document.activeElement.dataset.act, document.activeElement.dataset.id] : null
   const scroll = $('#scroll')?.scrollTop || 0, view = S.screen + S.tab
   document.body.dataset.screen = S.screen
-  const html = S.busy ? `<div class="pad"><h2>${esc(S.busy)}</h2><p>Reading a full day of real departures.</p><div class="load"></div></div>`
+  const html = S.busy ? `<div class="pad"><h2>${esc(S.busy)}</h2><div class="load"></div></div>`
     : { home, play, watch, over: overView, spot: spotView, hide: hideView, zone: zoneView }[S.screen]()
   $('#panel').innerHTML = html
   hud()
   if (S.view === view && $('#scroll')) $('#scroll').scrollTop = scroll
   S.view = view
   if (focus) $(`[data-act="${focus[0]}"]${focus[1] ? `[data-id="${CSS.escape(focus[1])}"]` : ''}`)?.focus({ preventScroll: true })
+  tip()
 }
 
+function tip() {
+  const el = $('#tip'), n = guided() && ['play', 'zone'].includes(S.screen) ? stepOf(S) : -1, s = STEPS[n]
+  board.marker('aim')
+  el.hidden = !s
+  if (!s) return
+  el.innerHTML = `<p>${s.text}</p><div class="row"><small>${n + 1} of ${STEPS.length}</small>${n ? '' : btn('begin', 'Start', 'primary')}${btn('home', 'Skip tutorial', 'link')}</div>`
+  const t = aimed(s)
+  t?.classList.add('aim')
+  if (t?.closest('#scroll')) t.scrollIntoView({ block: 'nearest' })
+  if (s.map === 'hider') board.marker('aim', 'aim', S.g.net.lat[S.g.hider], S.g.net.lon[S.g.hider])
+}
+const aimed = (s) => s.aim.map($).find(Boolean)
+/** In the tutorial only the control being taught responds. */
+const allowed = (b) => { const s = guided() && !$('#dialog').open && STEPS[stepOf(S)]; return !s || b === aimed(s) || ['home', 'mute', 'help'].includes(b.dataset.act) }
+
+const icon = (d) => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`
+const ICON = { on: icon('M4 9.5v5h3.5L12 18.500V5.500L7.500 9.500zM15.500 9a4.500 4.500 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11'), off: icon('M4 9.5v5h3.5L12 18.500V5.500L7.500 9.500zM16 9.500l5 5M21 9.500l-5 5'), help: icon('M8.500 9a3.500 3.500 0 1 1 5 3.200c-1 .5-1.500 1.100-1.500 2.300M12 18.500v.01'), close: icon('M6 6l12 12M18 6L6 18') }
+const tool = (act, label, svg) => btn(act, svg, '', `aria-label="${label}" title="${label}"`)
 function hud() {
   const h = $('#hud'), g = S.g
   h.hidden = !g || !['play', 'watch', 'zone'].includes(S.screen)
   if (h.hidden) return
   const n = S.z ? S.z.count() : g.count()
   h.innerHTML = `<div class="time"><b id="clock">${clock(g.t + (S.z?.minutes || 0) * 60)}</b><div id="day" title="The hider wins at ${clock(g.cfg.deadline)}"><i></i></div><small>until ${clock(g.cfg.deadline)}</small></div>
-    <div class="left"><b>${n}</b><small>${S.z ? 'spots' : n === 1 ? 'place' : 'places'} left</small></div>
-    <div class="tools">${btn('mute', store.get('mute', false) ? 'Sound on' : 'Mute')}${btn('help', 'Rules')}${btn('home', 'Leave')}</div>`
+    <div class="left"><b>${n}</b><small>${S.z ? 'spots' : n === 1 ? 'station' : 'stations'} left</small></div>
+    <div class="tools">${tool('mute', store.get('mute', false) ? 'Turn sound on' : 'Mute', store.get('mute', false) ? ICON.off : ICON.on)}${tool('help', 'Rules', ICON.help)}${tool('home', 'Leave', ICON.close)}</div>`
   live()
 }
 
 function home() {
-  const m = MAPS[S.map], saved = store.get('save'), best = store.get('best', {})[S.map + S.level], daily = store.get('daily', {})[today() + S.map]
+  const m = MAPS[S.map], saved = store.get('save'), best = store.get('best', {})[S.map + S.level], daily = store.get('daily', {})[today() + S.map], taught = store.get('taught', false)
   if (S.invite) {
     const i = S.invite
-    return `<div class="pad"><h1>Stationary</h1><h2>Somebody is hiding from you in ${esc(MAPS[i.map].name)}</h2><p>A friend picked a station and a street corner. Find them on the real timetable before ${clock(MAPS[i.map].deadline)}.</p><div class="row">${btn('invite', 'Start looking', 'primary')}${btn('noinvite', 'Not now')}</div></div>`
+    return `<div class="pad"><h1>Stationary</h1><p class="lede">A friend is hiding from you in ${esc(MAPS[i.map].name)}.</p><div class="row">${btn('invite', 'Find them', 'primary big')}${btn('noinvite', 'Not now', 'big')}</div><div class="row links">${btn('tutorial', 'Tutorial', 'link')}</div></div>`
   }
   return `<div class="pad" id="scroll">
     <h1>Stationary</h1>
-    <p class="lede">Someone is hiding at a station. Ask questions, catch real trains, and find them before the day runs out.</p>
-    ${saved ? `<button type="button" class="resume" data-act="resume"><span><b>Carry on in ${esc(MAPS[saved.game.map].name)}</b><small>${clock(saved.game.t)}, ${plural(saved.game.cand.length, 'place')} left</small></span></button>` : ''}
+    <p class="lede">Hide and seek on real trains.</p>
+    ${taught ? '' : btn('tutorial', 'Learn to play in 1 minute', 'primary big')}
+    ${saved ? `<button type="button" class="big ${taught ? 'primary' : ''}" data-act="resume"><b>Resume ${esc(MAPS[saved.game.map].name)}</b></button>` : ''}
     <div class="maps" role="radiogroup" aria-label="Map">${Object.entries(MAPS).map(([k, x]) => `<button type="button" role="radio" aria-checked="${k === S.map}" data-act="map" data-id="${k}" class="mapcard"><b>${x.name}</b><small>${x.size}</small></button>`).join('')}</div>
-    <p>${m.blurb}</p>
-    <p class="quirk"><b>${m.quirk.name}.</b> ${m.quirk.text}</p>
+    <p class="quirk">${m.quirk.text}</p>
     <div class="seg" role="radiogroup" aria-label="Difficulty">${Object.entries(LEVELS).map(([k, x]) => `<button type="button" role="radio" aria-checked="${k === S.level}" data-act="level" data-id="${k}">${x[0]}</button>`).join('')}</div>
-    <p class="note">${LEVELS[S.level][1]}${S.level === 'hard' ? ' No answer previews on the map.' : ''}${best ? ` Your best: ${dur(best)}.` : ''}</p>
-    <div class="row">${btn('seek', 'Seek', 'primary big')}${btn('hide', 'Hide', 'big')}</div>
-    <div class="row links">${btn('daily', daily ? `Today’s game: ${dur(daily)}` : 'Play today’s game', 'link')}${btn('help', 'How to play', 'link')}</div>
+    <p class="note">${LEVELS[S.level][1]}${best ? ` Best: ${dur(best)}.` : ''}</p>
+    <div class="row">${btn('seek', 'Seek', taught && !saved ? 'primary big' : 'big')}${btn('hide', 'Hide', 'big')}</div>
+    <div class="row links">${btn('daily', daily ? `Daily: ${dur(daily)}` : 'Daily game', 'link')}${taught ? btn('tutorial', 'Tutorial', 'link') : ''}</div>
   </div>`
 }
 
-const COACH = [
-  [(g) => g.stats.questions === 0, 'Pick a question to see how it would split the map. The closer to half and half, the more you learn.'],
-  [(g) => g.stats.questions >= 1 && g.stats.trains === 0, 'The hider needs a few minutes before the next question. Ride while you wait: tap a lit station on the map.'],
-  [(g) => g.ride && g.stats.trains === 1, 'You can ask from a moving train. A radar from the right bit of track is worth two from the platform.'],
-  [(g) => g.stats.trains >= 1 && !g.ride && g.count() <= 6 && !g.stats.searches, 'Few places left. Go to one and search it.'],
-]
-const coach = (g) => { if (store.get('coached', false)) return ''; const c = COACH.find(([f]) => f(g)); return c ? `<p class="coach">${c[1]}</p>` : '' }
-
 function whereSign(g) {
-  if (g.ride) return `<div class="sign aboard"><small>Aboard ${lineTag(g.net, g.ride.trip)}</small><h2>${esc(g.net.head(g.ride.trip))}</h2><p id="next"></p></div>`
-  if (g.walk) return `<div class="sign aboard"><small>Walking to</small><h2>${esc(g.net.names[g.walk.to])}</h2><p>There at ${clock(g.walk.t1)}</p></div>`
+  if (g.ride) return `<div class="sign aboard"><h2>${lineTag(g.net, g.ride.trip)} ${esc(g.net.head(g.ride.trip))}</h2><p id="next"></p></div>`
+  if (g.walk) return `<div class="sign aboard"><h2>Walking</h2><p>${clock(g.walk.t1)} ${esc(g.net.names[g.walk.to])}</p></div>`
   return `<div class="sign"><h2>${esc(g.net.names[g.at])}</h2><p>${esc(Object.values(g.w.d.adm).map((v) => v[g.at]).filter((v, i, a) => a.indexOf(v) === i).join(', '))}</p></div>`
 }
 function curses(g) {
@@ -306,13 +325,13 @@ function curses(g) {
   if (k.greedy) o.push(`${CARDS.greedy.name}: ${plural(k.greedy, 'question')} left`)
   if (k.quiet > g.t) o.push(`${CARDS.quiet.name} until ${clock(k.quiet)}`)
   if (k.ticket > g.t) o.push(`${CARDS.ticket.name} until ${clock(k.ticket)}`)
-  if (k.blank?.until > g.t) o.push(`No ${CATS[k.blank.cat][0]} until ${clock(k.blank.until)}`)
+  if (k.blank?.until > g.t) o.push(`No “${CATS[k.blank.cat]}” until ${clock(k.blank.until)}`)
   if (k.puzzle) o.push(CARDS.puzzle.name)
   return o.length ? `<div class="curses">${o.map((x) => chip(x, 'bad')).join('')}</div>` : ''
 }
 function transport(g) {
   if (g.nextEvent() === null) return ''
-  return `<div class="transport">${btn('run', S.run ? 'Pause' : g.ride || g.walk ? 'Ride on' : 'Go', 'primary')}${btn('speed', `${S.speed}× speed`)}${btn('skip', g.ride ? 'Skip to arrival' : 'Skip ahead')}</div>`
+  return `<div class="transport">${btn('run', S.run ? 'Pause' : 'Go', 'primary')}${btn('speed', `${S.speed}×`, '', 'aria-label="Change speed"')}${btn('skip', 'Skip')}</div>`
 }
 
 function play() {
@@ -320,15 +339,14 @@ function play() {
   const tabs = [['ask', 'Ask'], ['travel', 'Travel'], ['log', 'Notes']]
   return `${whereSign(g)}${curses(g)}${transport(g)}
     <nav class="tabs" role="tablist">${tabs.map(([k, l]) => `<button type="button" role="tab" aria-selected="${S.tab === k}" data-act="tab" data-id="${k}">${l}</button>`).join('')}</nav>
-    <div id="scroll" class="body">${coach(g)}${{ ask: askTab, travel: travelTab, log: logTab }[S.tab](g)}</div>${S.tab === 'ask' && S.q ? askBar(g) : ''}`
+    <div id="scroll" class="body">${{ ask: askTab, travel: travelTab, log: logTab }[S.tab](g)}</div>${S.tab === 'ask' && S.q ? askBar(g) : ''}`
 }
 
 function askTab(g) {
-  if (g.curse.puzzle) return `<form class="puzzle" data-act="solve"><h3>Scrambled sign</h3><p>Unscramble this station name before you ask anything else. A wrong try costs a minute.</p><div class="letters">${[...g.curse.puzzle.letters].map((c) => `<i>${esc(c)}</i>`).join('')}</div><input name="guess" aria-label="Station name" autocomplete="off" placeholder="Station name"><div class="row"><button class="primary">Try it</button>${btn('giveup', `Give up (${g.cfg.stuck / 2} min)`)}</div></form>`
-  const menu = g.menu(), wait = g.replyAt > g.t && !g.curse.puzzle
-  return `${wait ? `<p class="wait"><span>The hider takes the next question at <b>${clock(g.replyAt)}</b>.</span>${g.at >= 0 && !g.plan.length ? btn('wait', 'Wait here') : ''}</p>` : ''}
-    ${Object.keys(CATS).map((c) => { const qs = menu.filter((q) => q.cat === c); return qs.length ? `<section class="cat"><h3>${CATS[c][0]}</h3><p>${CATS[c][1]}</p><div class="tickets">${qs.map(ticket).join('')}</div></section>` : '' }).join('')}
-    <p class="note">Each punched hole is a card for the hider, who keeps the best one. Asking the same thing twice doubles the price.</p>`
+  if (g.curse.puzzle) return `<form class="puzzle" data-act="solve"><h3>Unscramble the station</h3><div class="letters">${[...g.curse.puzzle.letters].map((c) => `<i>${esc(c)}</i>`).join('')}</div><input name="guess" aria-label="Station name" autocomplete="off" placeholder="Station name"><div class="row"><button class="primary">Try</button>${btn('giveup', `Give up (${g.cfg.stuck / 2} min)`)}</div></form>`
+  const menu = g.menu().filter((q) => !q.na), wait = g.replyAt > g.t && !g.curse.puzzle
+  return `${wait ? `<p class="wait"><span>Next question at <b>${clock(g.replyAt)}</b></span>${g.at >= 0 && !g.plan.length ? btn('wait', 'Wait') : ''}</p>` : ''}
+    ${Object.keys(CATS).map((c) => { const qs = menu.filter((q) => q.cat === c); return qs.length ? `<section class="cat"><h3>${CATS[c]}</h3><div class="tickets">${qs.map(ticket).join('')}</div></section>` : '' }).join('')}`
 }
 function askBar(g) {
   const q = g.menu().find((x) => x.id === S.q.id)
@@ -341,9 +359,9 @@ function askBar(g) {
     const row = ([a, l], i) => `<li><i style="background:${colourOf(a, i)}"></i><span>${esc(a)}</span><b>${l.length}</b></li>`, out = m.find(([a]) => a === 'Out of range'), named = m.filter((x) => x !== out)
     split = `<ul class="split">${named.slice(0, 4).map(row).join('')}${named.length > 4 ? `<li><span>${plural(named.length - 4, 'other')}</span><b>${named.slice(4).reduce((n, x) => n + x[1].length, 0)}</b></li>` : ''}${out ? row(out, 0) : ''}</ul>`
   }
-  const text = need ? 'Tap a station on the map to compare it with where you are.' : q.cat === 'whatif' ? `If I went to ${g.net.names[S.target]}, would I be closer to you?` : q.ask || q.off
+  const text = need ? 'Tap a station.' : q.cat === 'whatif' ? `If I went to ${g.net.names[S.target]}, would I be closer to you?` : q.ask || q.off
   const mine = q.mine === undefined ? '' : ` <small>You: ${esc(fmtFact(q.key, q.mine, g.cfg.unit))}</small>`
-  return `<div class="askbar cat-${q.cat}"><p>${esc(text)}${mine}</p>${split}<div class="row">${btn('ask', `Ask for ${plural(q.draw, 'card')}`, 'primary', need || q.off ? 'disabled' : '')}${btn('unq', 'Cancel')}</div>${q.off && q.ask ? `<small>${esc(q.off)}</small>` : ''}</div>`
+  return `<div class="askbar cat-${q.cat}"><p>${esc(text)}${mine}</p>${split}<div class="row">${btn('ask', `Ask ${holes(q.draw)}`, 'primary', `aria-label="Ask, gives the hider ${plural(q.draw, 'card')}" ${need || q.off ? 'disabled' : ''}`)}${btn('unq', 'Cancel')}</div>${q.off && q.ask ? `<small>${esc(q.off)}</small>` : ''}</div>`
 }
 const fmtFact = (k, v, u) => k === 'elev' ? `${v} m` : k === 'temp' ? `${v}°C` : k === 'rain' ? `${v} mm` : k === 'busy' ? plural(v, 'train') : k === 'name' ? plural(v, 'character') : fmtDist(v, u)
 
@@ -352,47 +370,48 @@ function journeyCard(g) {
   const head = `<div class="dest"><h3>${esc(n.names[s])}</h3>${btn('unsel', 'Close', 'link')}</div>`
   if (s === g.at) return `<div class="card">${head}${factRows(g, s)}</div>`
   const mark = g.phase === 'seek' ? btn('mark', g.cand[s] ? 'Rule out' : 'Put back', 'link') : ''
-  if (!legs) return `<div class="card">${head}<p>No way there before the timetable ends.</p>${factRows(g, s)}${mark}</div>`
+  if (!legs) return `<div class="card">${head}<p>No way there today.</p>${factRows(g, s)}${mark}</div>`
   let end = 0
   const rows = legs.map((l, i) => {
     if (l.walk !== undefined) { end += 0; return `<li><b class="line walk">Walk</b><span>${esc(n.names[l.to])}<small>${dur(l.dur / 60)}</small></span></li>` }
     const c = n.stops(l.trip), d = g.ride?.trip === l.trip ? g.ride.delay : 0
-    return `<li>${lineTag(n, l.trip)}<span>${i === 0 && g.ride ? 'Stay on to' : `${clock(c[l.i].dep)} from ${esc(n.names[c[l.i].s])} to`} ${esc(n.names[c[l.j].s])}<small>arrives ${clock(c[l.j].arr + d)}, ${plural(l.j - l.i, 'stop')}</small></span></li>`
+    return `<li>${lineTag(n, l.trip)}<span>${i === 0 && g.ride ? 'Stay on' : `${clock(c[l.i].dep)} ${esc(n.names[c[l.i].s])}`}<br>${clock(c[l.j].arr + d)} ${esc(n.names[c[l.j].s])}</span></li>`
   }).join('')
-  return `<div class="card">${head}<p><b>There at ${clock(S.eta)}</b>, ${dur((S.eta - g.t) / 60)} from now</p><ol class="legs">${rows}</ol><div class="row">${btn('go', 'Travel there', 'primary')}${mark}</div>${factRows(g, s)}</div>`
+  return `<div class="card">${head}<ol class="legs">${rows}</ol><div class="row">${btn('go', `Go, ${dur((S.eta - g.t) / 60)}`, 'primary')}${mark}</div>${factRows(g, s)}</div>`
 }
+const FIND = '<input id="find" autocomplete="off" aria-label="Find a station" placeholder="Find a station"><div id="found"></div>'
 function travelTab(g) {
   const n = g.net
   let h = S.sel >= 0 ? journeyCard(g) : ''
   if (g.at >= 0 && S.sel < 0) {
     const done = g.searched.includes(g.at)
-    h += `<div class="card search ${g.cand[g.at] ? 'lit' : ''}"><p>${done ? 'You have searched here.' : g.cand[g.at] ? 'The hider could be here.' : 'You have ruled this station out.'}</p>${done ? '' : btn('search', `Search the area (${g.cfg.search} min)`, g.cand[g.at] ? 'primary' : '')}</div>`
+    if (!done) h += btn('search', `Search here, ${g.cfg.search} min`, g.cand[g.at] ? 'primary' : '')
   }
-  if (S.sel < 0) h += `<label class="find"><span>Find a station</span><input id="find" autocomplete="off" placeholder="Type a name, or tap the map"></label><div id="found"></div>`
+  if (S.sel < 0) h += FIND
   if (g.ride && S.sel < 0) {
     const i = g.pos().i, r = g.ride
-    h += `<h3>Calling at</h3><ol class="calls">${r.calls.slice(i + 1, i + 25).map((c, x) => { const j = i + 1 + x; return `<li class="${j === r.j ? 'off' : ''} ${g.cand[c.s] ? '' : 'dim'}"><time>${clock(c.arr + r.delay)}</time><span>${esc(n.names[c.s])}</span>${j === r.j ? '<em>Getting off</em>' : btn('alight', 'Get off here', 'link', `data-id="${j}"`)}</li>` }).join('')}</ol>`
+    h += `<ol class="calls">${r.calls.slice(i + 1, i + 25).map((c, x) => { const j = i + 1 + x; return `<li class="${j === r.j ? 'off' : ''} ${g.cand[c.s] ? '' : 'dim'}"><time>${clock(c.arr + r.delay)}</time><span>${esc(n.names[c.s])}</span>${j === r.j ? '<em>Getting off</em>' : btn('alight', 'Get off', 'link', `data-id="${j}"`)}</li>` }).join('')}</ol>`
   } else if (g.at >= 0 && S.sel < 0) {
     const d = n.board(g.at, Math.max(g.t, g.curse.ticket), 14)
-    h += `<h3>Departures</h3><div class="board">${d.length ? d.map((x) => `<button type="button" data-act="dep" data-id="${x.trip}:${x.i}" class="${S.dep === `${x.trip}:${x.i}` ? 'on' : ''}"><time>${clock(x.dep)}</time>${lineTag(n, x.trip)}<span>${esc(n.head(x.trip))}</span></button>${S.dep === `${x.trip}:${x.i}` ? depStops(g, x) : ''}`).join('') : '<p>Nothing else leaves in the next 6 hours.</p>'}</div>`
+    h += `<div class="board">${d.length ? d.map((x) => `<button type="button" data-act="dep" data-id="${x.trip}:${x.i}" class="${S.dep === `${x.trip}:${x.i}` ? 'on' : ''}"><time>${clock(x.dep)}</time>${lineTag(n, x.trip)}<span>${esc(n.head(x.trip))}</span></button>${S.dep === `${x.trip}:${x.i}` ? depStops(g, x) : ''}`).join('') : '<p>No more trains for 6 hours.</p>'}</div>`
   }
   return h
 }
 function depStops(g, x) {
   const c = g.net.stops(x.trip)
-  return `<ol class="calls">${c.slice(x.i + 1).map((y, k) => `<li class="${g.cand[y.s] ? '' : 'dim'}"><time>${clock(y.arr)}</time><span>${esc(g.net.names[y.s])}</span>${btn('ride', 'Ride to here', 'link', `data-id="${x.trip}:${x.i}:${x.i + 1 + k}"`)}</li>`).join('')}</ol>`
+  return `<ol class="calls">${c.slice(x.i + 1).map((y, k) => `<li class="${g.cand[y.s] ? '' : 'dim'}"><time>${clock(y.arr)}</time><span>${esc(g.net.names[y.s])}</span>${btn('ride', 'Ride', 'link', `data-id="${x.trip}:${x.i}:${x.i + 1 + k}"`)}</li>`).join('')}</ol>`
 }
 
 function logTab(g, all = false) {
   const items = g.log.filter((e) => all || e.kind !== 'info').slice().reverse()
-  if (!items.length) return '<p class="note">Your questions, trains and the hider’s curses are listed here as you go.</p>'
+  if (!items.length) return '<p class="note">Nothing yet.</p>'
   return `<ol class="log">${items.map((e) => {
     const i = g.log.indexOf(e)
     if (e.kind === 'answer') {
       const ev = e.q.cat === 'photo' && e.answer !== 'Vetoed' ? evidence(e, i, g) : ''
-      return `<li class="ans cat-${e.q.cat}"><time>${clock(e.t)}</time><div><p>${esc(e.ask || e.text)}</p>${ev || `<b>${esc(e.answer)}</b>`}${e.note ? `<small>${esc(e.note)}</small>` : ''}${e.before !== e.after ? `<small>${e.before} down to ${e.after}</small>` : ''}</div></li>`
+      return `<li class="ans cat-${e.q.cat}"><time>${clock(e.t)}</time><div><p>${esc(e.ask || e.text)}</p>${ev || `<b>${esc(e.answer)}</b>`}${e.note ? `<small>${esc(e.note)}</small>` : ''}${e.before !== e.after ? `<small>${e.before} → ${e.after}</small>` : ''}</div></li>`
     }
-    return `<li class="k-${e.kind}"><time>${clock(e.t)}</time><div>${e.card ? `<b>${esc(CARDS[e.card].name)}</b> ` : ''}${esc({ board: 'Boarded ', arrive: 'Arrived at ' }[e.kind] || '')}${esc(e.text)}</div></li>`
+    return `<li class="k-${e.kind}"><time>${clock(e.t)}</time><div>${e.card ? `<b>${esc(CARDS[e.card].name)}</b> ` : ''}${esc({ board: 'Took ' }[e.kind] || '')}${esc(e.text)}</div></li>`
   }).join('')}</ol>`
 }
 
@@ -402,7 +421,7 @@ function evidence(e, i, g) {
   if (e.q.key === 'board') return `<table class="hidden-board"><tbody>${e.data.map((r) => `<tr><td>${clock(r.dep)}</td><td>${esc(r.line)}</td></tr>`).join('')}</tbody></table>`
   if (e.q.key === 'aerial') return `<button type="button" class="shot" data-act="shot" data-id="${i}" aria-label="Enlarge aerial view">${aerial(e.data.lat, e.data.lon, g.cfg.aerial, e.data.z)}</button><small>Imagery: ${esc(g.cfg.aerial.credit)}</small>`
   if (!e.data) return '<small>Waiting for the photo</small>'
-  if (!e.data.url) return '<b>The hider has no photo to send</b><small>Nobody has published one near that station. You were not charged a repeat price.</small>'
+  if (!e.data.url) return '<b>No photo exists</b>'
   return `<button type="button" class="shot" data-act="shot" data-id="${i}" aria-label="Enlarge photo"><img src="${esc(e.data.url)}" alt="A photo taken near the hider’s station"></button><small>${S.screen === 'over' ? esc(e.data.title) + '. ' : ''}Photo: ${esc(e.data.by)}, ${esc(e.data.licence)}, Wikimedia Commons</small>`
 }
 function aerial(lat, lon, a, z = a.z, scale = 1) {
@@ -437,10 +456,10 @@ async function ask() {
   if (!e) return
   Object.assign(S, { q: null, target: undefined, pick: null })
   const after = g.log.slice(was).filter((x) => x.kind === 'curse' || x.kind === 'move')
-  if (e.answer === 'Vetoed') { toast('Vetoed', 'The hider refused to answer. They still drew their cards.', 'bad'); chime([330, 262]) }
-  else if (e.q.cat === 'photo') { S.tab = 'log'; toast('Evidence received', 'Work out what it tells you. Nothing is ruled out for you.'); chime([523, 659]) }
+  if (e.answer === 'Vetoed') { toast('Vetoed', 'They kept the cards anyway.', 'bad'); chime([330, 262]) }
+  else if (e.q.cat === 'photo') { S.tab = 'log'; toast('Evidence received'); chime([523, 659]) }
   else {
-    toast(e.answer, `${e.note ? e.note + '. ' : ''}${e.before} places down to ${e.after}.`, 'answer')
+    toast(e.answer, `${e.note ? e.note + '. ' : ''}${e.before} → ${e.after}`, 'answer')
     chime(['Yes', 'Hotter', 'Closer'].includes(e.answer) ? [523, 659, 784] : [523, 440])
   }
   for (const x of after) toast(x.card ? CARDS[x.card].name : 'The hider moved', x.text, 'bad')
@@ -456,9 +475,10 @@ async function ask() {
 
 function select(s) {
   const g = S.g
-  if (S.screen === 'hide') { if (S.w.hideable.includes(s)) { S.sel = s; hideMarks(); render() } else toast('Out of reach', `You cannot get to ${S.w.net.names[s]} before ${clock(S.w.cfg.seekAt)}.`); return }
-  if (S.screen === 'watch' && S.pick === 'move') { if (g.moveOptions().includes(s)) { S.pick = null; g.play('move', s); toast('You moved', `Now at ${g.net.names[s]}.`); drawAll(); render() } else toast('Too far', 'Pick one of the lit stations.'); return }
+  if (S.screen === 'hide') { if (S.w.hideable.includes(s)) { S.sel = s; hideMarks(); render() } else toast('Out of reach'); return }
+  if (S.screen === 'watch' && S.pick === 'move') { if (g.moveOptions().includes(s)) { S.pick = null; g.play('move', s); toast('Moved'); drawAll(); render() } else toast('Out of reach'); return }
   if (S.screen !== 'play' || g.phase !== 'seek') return
+  if (guided() && !(STEPS[stepOf(S)]?.map === 'hider' && s === g.hider)) return
   if (S.q?.cat === 'whatif') { if (s === g.at) return; S.target = s; preview(); render(); return }
   Object.assign(S, { sel: s, tab: 'travel', q: null, run: false })
   const r = g.reachNow()
@@ -470,7 +490,7 @@ function select(s) {
 }
 function travel(legs) {
   const g = S.g
-  if (!g.go(legs)) return toast('That train has gone', 'Pick another one.', 'bad')
+  if (!g.go(legs)) return toast('That train has gone', '', 'bad')
   Object.assign(S, { sel: -1, legs: null, dep: null, run: true, tab: g.stats.trains || !g.stats.questions ? S.tab : 'ask' })
   drawAll()
   render()
@@ -479,8 +499,8 @@ function travel(legs) {
 function search() {
   const g = S.g, found = g.search()
   if (g.phase === 'over') return over()
-  if (found) { chime([392, 494, 587, 784]); toast('They are here', 'The hider is within a quarter mile. Finish it on foot.', 'answer'); enterZone(); return }
-  toast('Nobody here', `${plural(g.cfg.search, 'minute')} gone.`, 'bad')
+  if (found) { chime([392, 494, 587, 784]); toast('They are here', '', 'answer'); enterZone(); return }
+  toast('Nobody here', '', 'bad')
   chime([330, 262])
   drawAll(); render(); save()
 }
@@ -492,7 +512,7 @@ async function enterZone() {
   S.run = false
   save()
   let d
-  try { d = await zoneData(g.w.d.id, g.hider) } catch { toast('The streets did not load', 'Check your connection, then press Resume from the first screen.', 'bad'); return goHome() }
+  try { d = await zoneData(g.w.d.id, g.hider) } catch { toast('The streets did not load', 'Check your connection, then resume.', 'bad'); return goHome() }
   S.z = new Zone(d, { seed: g.seed, spot: g.spot })
   S.screen = 'zone'
   board.detail(true)
@@ -515,7 +535,7 @@ function drawZone() {
 }
 async function walkTo(lngLat) {
   const z = S.z, g = S.g
-  if (S.walking || z.found) return
+  if (S.walking || z.found || guided() && STEPS[stepOf(S)]?.map !== 'any') return
   const [x, y] = board.zoneXY(g.hider, lngLat), to = z.closest(x, y)
   if (Math.hypot(z.x[to] - x, z.y[to] - y) > 90 || to === z.me) return
   S.walking = true
@@ -539,14 +559,13 @@ function caught() {
 }
 async function botZone() {
   const z = S.z
-  while (S.z === z && !z.found) { const r = zoneStep(z); if (r.clue) toast(`The seeker asked: ${CLUES[r.clue][0]}`, z.log.at(-1).a); drawZone(); render(); await new Promise((r) => setTimeout(r, r.clue ? 1300 : 550)) }
+  while (S.z === z && !z.found) { const r = zoneStep(z); if (r.clue) toast(CLUES[r.clue][0], z.log.at(-1).a); drawZone(); render(); await new Promise((r) => setTimeout(r, r.clue ? 1300 : 550)) }
   if (S.z === z) caught()
 }
 function zoneView() {
   const g = S.g, z = S.z
-  return `<div class="sign"><h2>${esc(g.net.names[g.hider])}</h2><p>${g.human ? 'The seeker is in your streets' : 'The hider is inside the dashed circle'}</p></div>
-  <div class="body" id="scroll">${g.human ? `<p>They have ${plural(z.count(), 'spot')} left to check.</p>` : `<p>Tap a corner to walk there. You spot the hider from 35 metres. Lit dots are places they could still be.</p>
-    <div class="clues">${Object.entries(CLUES).filter(([k]) => k !== 'photo' || g.cfg.aerial.close !== undefined).map(([k, [t, m, d]]) => `<button type="button" data-act="clue" data-id="${k}" ${z.can(k) ? '' : 'disabled'}><b>${t}</b><small>${m} min. ${d}</small></button>`).join('')}</div>`}
+  return `<div class="sign"><h2>${esc(g.net.names[g.hider])}</h2>${g.human ? '<p>The seeker is here</p>' : ''}</div>
+  <div class="body" id="scroll">${g.human ? '' : `<div class="clues">${Object.entries(CLUES).filter(([k]) => k !== 'photo' || g.cfg.aerial.close !== undefined).map(([k, [t, m]]) => `<button type="button" data-act="clue" data-id="${k}" ${z.can(k) ? '' : 'disabled'}><b>${t}</b><small>${z.can(k) ? `${m} min` : 'Walk 60 m first'}</small></button>`).join('')}</div>`}
     <ol class="log">${z.log.slice().reverse().map((l) => `<li class="ans"><div><p>${CLUES[l.k][0]}</p>${l.k === 'photo' ? spotPhoto(g, z) : `<b>${esc(cap(l.a))}</b>`}</div></li>`).join('')}</ol></div>`
 }
 function spotPhoto(g, z) { const [lo, la] = board.zoneLL(g.hider)(z.x[z.spot], z.y[z.spot]), a = g.cfg.aerial; return `<span class="shot">${aerial(la, lo, a, a.z + a.close, a.close ? 1 : 3)}</span><small>Imagery: ${esc(a.credit)}</small>` }
@@ -555,18 +574,18 @@ function spotPhoto(g, z) { const [lo, la] = board.zoneLL(g.hider)(z.x[z.spot], z
 
 function verdict(score, par) {
   const r = score / par
-  return r <= 0.8 ? 'Gold. You out-thought the computer.' : r <= 1.1 ? 'Silver. Level with the computer.' : r <= 1.6 ? 'Bronze. The computer was quicker.' : 'Found, eventually.'
+  return r <= 0.8 ? 'Gold' : r <= 1.1 ? 'Silver' : r <= 1.6 ? 'Bronze' : 'Found, eventually'
 }
 async function over() {
   const g = S.g
   S.run = false
-  store.del('save')
-  if (!g.human) store.set('coached', true)
+  if (guided()) store.set('taught', true); else store.del('save')
   board.onPoint = null
   S.screen = 'over'
   if (!S.z) { drawAll(); board.marker('hider', 'hider', g.net.lat[g.hider], g.net.lon[g.hider]); board.fitStations([g.hider, ...g.trail.map((t) => t.s)]) }
   chime(g.found !== g.human ? [523, 659, 784, 1047] : [392, 330, 262])
   render()
+  if (guided()) return
   if (g.human) { const b = store.get('besthide', {}); if (!(b[g.w.d.id] >= g.score)) { b[g.w.d.id] = g.score; store.set('besthide', b) } return }
   if (g.found) {
     const b = store.get('best', {}), k = g.w.d.id + g.level
@@ -587,17 +606,17 @@ async function over() {
   render()
 }
 function overView() {
+  if (guided()) return `<div class="pad"><h1>Found them!</h1><p class="lede">Your time is the clock plus the hider’s bonus cards. Lowest wins.</p>${btn('home', 'Play', 'primary big')}</div>`
   const g = S.g, p = S.par, n = g.net, m = Math.round((g.ended - g.cfg.seekAt) / 60)
   const title = g.human ? (g.found ? `You lasted ${dur(g.score)}` : 'They never found you') : g.found ? `Found in ${dur(g.score)}` : 'The hider got away'
-  const sum = `<dl class="sum"><div><dt>On the clock</dt><dd>${dur(m)}</dd></div><div><dt>${g.human ? 'Your' : 'The hider’s'} time bonuses</dt><dd>+${dur(g.bonus)}</dd></div><div class="tot"><dt>${g.human ? 'Hiding time' : 'Your time'}</dt><dd>${dur(g.score)}</dd></div>${!g.human && p ? `<div><dt>Computer on the same game</dt><dd>${p.found ? dur(p.score) : 'Never found them'}</dd></div>` : ''}</dl>`
+  const sum = `<dl class="sum"><div><dt>Clock</dt><dd>${dur(m)}</dd></div><div><dt>Hider’s bonus cards</dt><dd>+${dur(g.bonus)}</dd></div><div class="tot"><dt>Total</dt><dd>${dur(g.score)}</dd></div>${!g.human && p ? `<div><dt>Computer</dt><dd>${p.found ? dur(p.score) : 'Never'}</dd></div>` : ''}</dl>`
   return `<div class="pad" id="scroll"><h1>${title}</h1>
     <p>${g.human ? 'You were' : 'They were'} at <b>${esc(n.names[g.hider])}</b>${S.z ? `, ${spotName(S.z)}` : ''}.</p>
-    ${!g.human && g.found ? `<p class="medal">${p ? (p.found ? verdict(g.score, p.score) : 'Gold. The computer never found them.') : 'Checking how the computer did'}</p>` : ''}
+    ${!g.human && g.found ? `<p class="medal">${p ? (p.found ? verdict(g.score, p.score) : 'Gold') : '…'}</p>` : ''}
     ${sum}
-    <p class="note">${[plural(g.stats.questions, 'question'), plural(g.stats.trains, 'train'), plural(g.stats.searches, 'search').replace('searchs', 'searches'), plural(g.stats.cards, 'card') + ' drawn'].join(', ')}.</p>
     <div class="row">${btn('again', g.human ? 'Hide again' : 'New hider', 'primary')}${btn('home', 'Maps')}</div>
-    <div class="row links">${btn('share', 'Copy result', 'link')}${g.human || S.opts.challenge || !S.z || g.moved ? '' : btn('dare', 'Send a friend this exact hider', 'link')}</div>
-    <h3>What happened</h3>${logTab(g)}</div>`
+    <div class="row links">${btn('share', 'Share', 'link')}${g.human || S.opts.challenge || !S.z || g.moved ? '' : btn('dare', 'Challenge a friend', 'link')}</div>
+    <details class="more"><summary>Replay</summary>${logTab(g)}</details></div>`
 }
 const spotName = (z) => { const c = z.adj[z.spot].map((e) => z.names[e[2]]).filter(Boolean)[0]; return c ? `on ${esc(c)}` : `next to: ${esc(z.nextTo(z.spot))}` }
 function shareText(g) {
@@ -625,9 +644,9 @@ function hideMarks() {
 }
 function hideView() {
   const w = S.w, s = S.sel, fake = { w, net: w.net, cfg: w.cfg }
-  return `<div class="pad" id="scroll"><h1>Pick a hiding place</h1><p>You leave ${esc(w.cfg.start)} at ${clock(w.cfg.hideAt)} and must be hidden by ${clock(w.cfg.seekAt)}. Lit stations are within reach.</p>
-    <label class="find"><span>Find a station</span><input id="find" autocomplete="off" placeholder="Type a name, or tap the map"></label><div id="found"></div>
-    ${s >= 0 ? `<div class="card"><h3>${esc(w.net.names[s])}</h3><p>You could be there by ${clock(w.headArr[s])}.</p>${factRows(fake, s)}<div class="row">${btn('spot', 'Choose a corner', 'primary')}</div></div>` : '<p class="note">Quiet stations with few trains are slow to reach. Stations that look like every other station are hard to pin down.</p>'}
+  return `<div class="pad" id="scroll"><h1>Pick a lit station</h1>
+    ${FIND}
+    ${s >= 0 ? `<div class="card"><h3>${esc(w.net.names[s])}</h3>${factRows(fake, s)}<div class="row">${btn('spot', 'Hide here', 'primary')}</div></div>` : ''}
     <div class="row">${btn('home', 'Back')}</div></div>`
 }
 async function setupSpot() {
@@ -643,8 +662,8 @@ async function setupSpot() {
   render()
 }
 function spotView() {
-  return `<div class="pad"><h1>Choose your corner</h1><p>Tap any lit dot. The seeker has to come within 35 metres of it.</p><p>You are <b>${spotName(S.z)}</b>, and the closest place on the map is: ${esc(S.z.nextTo(S.spot))}.</p>
-    <div class="row">${btn('hidebot', 'Hide from the computer', 'primary')}</div><div class="row">${btn('hidefriend', 'Copy a link for a friend to seek you')}</div><div class="row">${btn('hide', 'Back')}</div></div>`
+  return `<div class="pad"><h1>Pick a corner</h1><p>Now <b>${spotName(S.z)}</b></p>
+    <div class="row">${btn('hidebot', 'Play the computer', 'primary')}${btn('hidefriend', 'Send to a friend')}</div><div class="row">${btn('hide', 'Back')}</div></div>`
 }
 async function hideFromBot() {
   const seed = newSeed(), hider = S.sel, spot = S.spot
@@ -656,8 +675,8 @@ function botTurn() {
   const g = S.g, was = g.log.length
   S.think = false
   for (let i = 0; i < 6 && !g.pending && g.phase === 'seek'; i++) if (botDecide(g) === 'move') break
-  if (g.log.slice(was).some((e) => e.kind === 'search')) toast('The seeker searched the wrong station', g.log.findLast((e) => e.kind === 'search').text)
-  if (g.phase === 'zone') { toast('They are here', 'The seeker has reached your station.', 'bad'); enterZone(); return }
+  if (g.log.slice(was).some((e) => e.kind === 'search')) toast('Wrong station', g.log.findLast((e) => e.kind === 'search').text)
+  if (g.phase === 'zone') { toast('They are here', '', 'bad'); enterZone(); return }
   if (g.phase === 'over') return over()
   if (g.pending) chime([659, 523])
   drawAll(); render(); save()
@@ -667,26 +686,25 @@ function watch() {
   const g = S.g, p = g.pending, n = g.count()
   let main
   if (p?.stage === 'answer') {
-    main = `<div class="askbar cat-${p.q.cat}"><small>The seeker asks</small><p class="big">${esc(p.q.ask)}</p><p>The honest answer is <b>${esc(p.truth)}</b>. They would go from ${n} places to ${p.q.cat === 'photo' ? n : g.split(p.q, p.target).get(p.truth)?.length ?? n}.</p><div class="row">${btn('respond', 'Answer', 'primary', 'data-id="answer"')}${g.hand.includes('veto') ? btn('respond', 'Veto', '', 'data-id="veto"') : ''}${g.hand.includes('swap') && ['radar', 'match', 'measure', 'reach'].includes(p.q.cat) ? btn('respond', 'Swap', '', 'data-id="swap"') : ''}</div></div>`
+    main = `<div class="askbar cat-${p.q.cat}"><p class="big">${esc(p.q.ask)}</p><p>${esc(p.truth)}<small> ${n} → ${p.q.cat === 'photo' ? n : g.split(p.q, p.target).get(p.truth)?.length ?? n}</small></p><div class="row">${btn('respond', 'Answer', 'primary', 'data-id="answer"')}${g.hand.includes('veto') ? btn('respond', 'Veto', '', 'data-id="veto"') : ''}${g.hand.includes('swap') && ['radar', 'match', 'measure', 'reach'].includes(p.q.cat) ? btn('respond', 'Swap', '', 'data-id="swap"') : ''}</div></div>`
   } else if (p) {
     S.keep ||= []
     main = `<div class="card"><h3>Keep ${p.keep === 1 ? 'one card' : `${p.keep} cards`}</h3><div class="hand">${p.cards.map((c, i) => cardFace(c, g, 'keep', i, S.keep.includes(i))).join('')}</div></div>`
-  } else main = `<p>${g.count() === 1 ? 'They know where you are.' : `They have ${n} places left, and yours is one of them.`}</p>${S.pick === 'move' ? '<p class="coach">Tap a lit station on the map to run there.</p>' : ''}`
+  } else main = S.pick === 'move' ? '<p class="wait">Tap a lit station.</p>' : ''
   const hand = g.hand.map((c, i) => `<div>${cardFace(c, g)}${CARDS[c]?.curse || c === 'move' ? btn('play', 'Play', 'primary', `data-id="${i}" ${!p && g.canPlay(c) ? '' : 'disabled'}`) : ''}</div>`).join('')
-  return `<div class="sign"><small>You are hiding at</small><h2>${esc(g.net.names[g.hider])}</h2><p>${g.ride ? `Seeker aboard the ${esc(g.net.route(g.ride.trip)[0])} to ${esc(g.net.head(g.ride.trip))}` : g.at >= 0 ? `Seeker at ${esc(g.net.names[g.at])}` : 'Seeker on foot'}</p></div>${curses(g).replace('class="curses"', 'class="curses good"')}
-    ${p ? '' : `<div class="transport">${btn('run', S.run ? 'Pause' : 'Play on', 'primary')}${btn('speed', `${S.speed}× speed`)}</div>`}
-    <div id="scroll" class="body">${main}<h3>Your hand, worth +${dur(bonus(g.hand, g.cfg))}</h3><div class="hand">${hand || '<p class="note">Every question the seeker asks earns you a card.</p>'}</div><h3>So far</h3>${logTab(g)}</div>`
+  return `<div class="sign"><h2>${esc(g.net.names[g.hider])}</h2><p>${g.ride ? `Seeker on ${esc(g.net.route(g.ride.trip)[0])} to ${esc(g.net.head(g.ride.trip))}` : g.at >= 0 ? `Seeker at ${esc(g.net.names[g.at])}` : 'Seeker on foot'}</p></div>${curses(g).replace('class="curses"', 'class="curses good"')}
+    ${p ? '' : `<div class="transport">${btn('run', S.run ? 'Pause' : 'Go', 'primary')}${btn('speed', `${S.speed}×`, '', 'aria-label="Change speed"')}</div>`}
+    <div id="scroll" class="body">${main}${hand ? `<h3>Your cards, +${dur(bonus(g.hand, g.cfg))}</h3><div class="hand">${hand}</div>` : ''}${logTab(g)}</div>`
 }
 
 // ---------- rules ----------
 
-const RULES = `<h2>How to play</h2><ol class="rules">
-<li><b>Find the hider.</b> They took a train from the start and are waiting at a station you can reach. Lit land is still possible, dark land is ruled out.</li>
-<li><b>Ask.</b> The hider must answer truthfully. Every question lets them draw cards and keep the best: extra minutes on your time, or curses that slow you down.</li>
-<li><b>Travel.</b> Tap a station, or pick a train off the departure board. Every train runs to a real timetable, so a missed connection is a real missed connection.</li>
-<li><b>Do both at once.</b> After a question the hider needs a while before the next one. Standing around for it wastes time. Riding does not.</li>
-<li><b>Search.</b> At the right station, search the area, then track them down on foot through the actual streets within a quarter mile.</li></ol>
-<p>Your time is the clock plus the time bonuses still in the hider’s hand. Lowest wins.</p>`
+const RULES = `<h2>Rules</h2><ol class="rules">
+<li>Dark areas are ruled out.</li>
+<li>Each ○ is a card the hider draws. Repeats cost double.</li>
+<li>Questions need a few minutes between them. Ride while you wait.</li>
+<li>Search a station, then find the hider on foot.</li>
+<li>Your time is the clock plus the hider’s bonus cards. Lowest wins.</li></ol>`
 
 // ---------- input ----------
 
@@ -697,12 +715,12 @@ const actions = {
   daily() { start({ map: S.map, level: 'normal', seed: 'daily' + today(), daily: true }) },
   invite() { const i = S.invite; S.invite = null; start(i) },
   noinvite() { S.invite = null; goHome() },
-  resume, home: goHome, hide() { board.onPoint = null; setupHide() }, spot: setupSpot, hidebot: hideFromBot,
-  hidefriend() { copy(link({ map: S.map, level: S.level, seed: newSeed(), hider: S.sel, spot: S.spot }), 'Challenge link copied') },
+  resume, tutorial, begin() { S.started = true; render() }, home: goHome, hide() { board.onPoint = null; setupHide() }, spot: setupSpot, hidebot: hideFromBot,
+  hidefriend() { copy(link({ map: S.map, level: S.level, seed: newSeed(), hider: S.sel, spot: S.spot }), 'Link copied') },
   again() { S.g.human ? setupHide() : start({ map: S.map, level: S.g.level, seed: newSeed() }) },
   share() { copy(shareText(S.g), 'Result copied') },
-  dare() { copy(link({ map: S.g.w.d.id, level: S.g.level, seed: S.g.seed, hider: S.g.hider, spot: S.z.spot }), 'Challenge link copied') },
-  help() { S.wasRunning = S.run; S.run = false; dialog(`${RULES}<div class="row">${btn('close', 'Got it', 'primary')}</div>`) },
+  dare() { copy(link({ map: S.g.w.d.id, level: S.g.level, seed: S.g.seed, hider: S.g.hider, spot: S.z.spot }), 'Link copied') },
+  help() { S.wasRunning = S.run; S.run = false; dialog(`${RULES}<div class="row">${btn('close', 'Close', 'primary')}</div>`) },
   close() { $('#dialog').close() },
   mute() { store.set('mute', !store.get('mute', false)); hud() },
   tab(id) { S.tab = id; if (id !== 'ask') { S.q = null; S.target = undefined } if (id === 'ask') S.run = false; S.sel = -1; drawAll(); render() },
@@ -720,15 +738,20 @@ const actions = {
   run() { S.run = !S.run; if (S.run) { S.q = null; S.sel = -1; S.legs = null; drawAll() } render() },
   speed() { S.speed = { 1: 3, 3: 8, 8: 1 }[S.speed]; render() },
   skip, search,
-  clue(id) { const z = S.z, a = z.clue(id); if (a === null) return; if (id !== 'photo') toast(cap(a), `${plural(z.count(), 'spot')} left.`, 'answer'); chime([523, 659]); drawZone(); render() },
+  clue(id) { const z = S.z, a = z.clue(id); if (a === null) return; if (id !== 'photo') toast(cap(a), `${plural(z.count(), 'spot')} left`, 'answer'); chime([523, 659]); drawZone(); render() },
   shot(id) { const e = S.g.log[+id]; dialog(`${e.q.key === 'aerial' ? `<div class="shot full">${aerial(e.data.lat, e.data.lon, S.g.cfg.aerial)}</div>` : `<img class="full" src="${esc(e.data.url)}" alt="A photo taken near the hider’s station">`}<div class="row">${btn('close', 'Close', 'primary')}</div>`) },
   pick(id) { select(+id) },
   respond(id) { S.keep = []; S.g.respond(id); drawAll(); render() },
   keep(id) { const p = S.g.pending, i = +id; S.keep = S.keep.includes(i) ? S.keep.filter((x) => x !== i) : [...S.keep, i]; if (S.keep.length >= p.keep) { S.g.keep(S.keep); S.keep = []; S.run = true; S.think = true } drawAll(); render(); save() },
-  play(id) { const g = S.g, c = g.hand[+id]; if (c === 'move') { S.pick = 'move'; S.run = false; const o = new Uint8Array(g.net.n); g.moveOptions().forEach((s) => (o[s] = 1)); board.dusk(o, null); return render() } if (g.play(c)) toast(`You played ${CARDS[c].name}`, g.log.at(-1).text); S.think = true; drawAll(); render(); save() },
+  play(id) { const g = S.g, c = g.hand[+id]; if (c === 'move') { S.pick = 'move'; S.run = false; const o = new Uint8Array(g.net.n); g.moveOptions().forEach((s) => (o[s] = 1)); board.dusk(o, null); return render() } if (g.play(c)) toast(CARDS[c].name, g.log.at(-1).text); S.think = true; drawAll(); render(); save() },
 }
-document.addEventListener('click', (e) => { const b = e.target.closest('button[data-act]'); if (b && b.getAttribute('aria-disabled') !== 'true') actions[b.dataset.act]?.(b.dataset.id); else if (b) toast('Not yet', b.title) })
-document.addEventListener('submit', (e) => { if (e.target.dataset.act !== 'solve') return; e.preventDefault(); const v = e.target.guess.value; if (!v.trim()) return; const ok = S.g.solve(v); if (S.g.phase === 'over') return over(); toast(ok ? 'That’s it' : 'Not that one', ok ? '' : 'One minute gone.', ok ? '' : 'bad'); drawAll(); render(); $('[name=guess]')?.focus() })
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-act]')
+  if (b && !allowed(b)) return
+  if (b && b.getAttribute('aria-disabled') !== 'true') actions[b.dataset.act]?.(b.dataset.id); else if (b) toast(b.title)
+})
+document.addEventListener('toggle', (e) => { if (e.target.querySelector?.('.facts')) S.facts = e.target.open }, true)
+document.addEventListener('submit', (e) => { if (e.target.dataset.act !== 'solve') return; e.preventDefault(); const v = e.target.guess.value; if (!v.trim()) return; const ok = S.g.solve(v); if (S.g.phase === 'over') return over(); toast(ok ? 'That’s it' : 'Not that one', ok ? '' : '1 minute lost', ok ? '' : 'bad'); drawAll(); render(); $('[name=guess]')?.focus() })
 document.addEventListener('input', (e) => {
   if (e.target.id !== 'find') return
   const plain = (x) => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase(), v = plain(e.target.value.trim()), net = S.w.net
@@ -736,7 +759,7 @@ document.addEventListener('input', (e) => {
   $('#found').innerHTML = hit.map(([, s]) => btn('pick', esc(net.names[s]), 'hit', `data-id="${s}"`)).join('') || (v.length > 1 ? '<p class="note">No station by that name.</p>' : '')
 })
 document.addEventListener('keydown', (e) => {
-  if (e.target.matches('input,textarea') || $('#dialog').open) return
+  if (e.target.matches('input,textarea') || $('#dialog').open || guided()) return
   if (e.key === ' ' && S.g && ['play', 'watch'].includes(S.screen) && !e.target.matches('button')) { e.preventDefault(); actions.run() }
   if (S.screen === 'play' && '123'.includes(e.key)) actions.tab(['ask', 'travel', 'log'][e.key - 1])
   if (e.key === 'Escape' && S.screen === 'play') { S.q ? actions.unq() : S.sel >= 0 && actions.unsel() }
@@ -754,5 +777,4 @@ board.ready.then(async () => {
   $('.maplibregl-compact-show')?.classList.remove('maplibregl-compact-show')
   if (await openLink()) return
   board.peek(MAPS[S.map])
-  if (!store.get('seen', false)) { store.set('seen', true); actions.help() }
 })

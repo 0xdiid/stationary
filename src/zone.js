@@ -4,11 +4,11 @@ import { rng, hash } from './game.js'
 const PACE = 80 // metres a minute
 export const SIGHT = 35
 export const CLUES = {
-  warm: ['Hotter or colder?', 1, 'Compares here with where you last asked. Walk 60 m first.'],
-  near: ['Within 150 m?', 2, 'Straight-line distance from where you stand.'],
-  place: ['What are you next to?', 3, 'The mapped place closest to them.'],
-  street: ['Which letter?', 3, 'The first letter of the street they are on.'],
-  photo: ['Show me from above', 4, 'An aerial photo of the exact spot.'],
+  warm: ['Hotter or colder?', 1],
+  near: ['Within 150 m?', 2],
+  place: ['What are you next to?', 3],
+  street: ['First letter of your street?', 3],
+  photo: ['Photo from above?', 4],
 }
 
 export class Zone {

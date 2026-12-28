@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import { Game, bonus, HAND } from '../src/game.js'
 import { botStep, playOut } from '../src/bot.js'
 import { MAPS } from '../src/maps.js'
+import { TUTORIAL, stepOf } from '../src/tutorial.js'
 import { world, zoneOf } from './world.mjs'
 
 for (const id of Object.keys(MAPS).filter((m) => fs.existsSync(new URL(`../data/${m}.json`, import.meta.url)))) {
@@ -80,4 +81,26 @@ test('a saved game carries on exactly where it was', () => {
   const h = Game.restore(w, JSON.parse(JSON.stringify(g.save())))
   playOut(g); playOut(h)
   assert.deepEqual([h.t, h.score, h.hider, h.log.length], [g.t, g.score, g.hider, g.log.length])
+})
+
+test('the tutorial script plays out as written', () => {
+  const w = world('nyc'), g = new Game(w, { ...TUTORIAL, hider: w.net.names.indexOf(TUTORIAL.station) }), S = { g, started: true, sel: -1 }
+  const radar = (mi) => g.ask(g.menu().find((q) => q.id === `radar:${mi * 1609.344}`))
+  assert.equal(stepOf(S), 1)
+  assert.equal(radar(2).answer, 'Yes')
+  assert.equal(stepOf(S), 3)
+  const legs = g.net.journey(g.reachNow(), g.hider)
+  assert.equal(legs.length, 1, 'one direct train')
+  g.go(legs)
+  assert.equal(stepOf(S), 5)
+  while (g.nextEvent() !== null) g.advance(g.nextEvent())
+  assert.equal(stepOf(S), 6)
+  const e = radar(0.5)
+  assert.deepEqual([e?.answer, e?.after], ['Yes', 1], 'the hider is free again and one station is left')
+  assert.ok(g.search())
+  S.z = zoneOf(g)
+  assert.equal(stepOf(S), 9)
+  S.z.clue('street')
+  assert.ok(S.z.count() < 15)
+  assert.equal(stepOf(S), 10)
 })

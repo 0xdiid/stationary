@@ -26,7 +26,7 @@ button:hover:not(:disabled) { background: #dfe6ee; }
 button:disabled { opacity: .45; cursor: default; }
 button.primary { background: var(--lit); }
 button.primary:hover:not(:disabled) { background: #ffc94d; }
-button.big { flex: 1; font-size: 17px; padding-block: 12px 10px; }
+button.big { flex: 1 0 auto; font-size: 17px; padding-block: 12px 10px; }
 button.link { background: none; padding: 4px 0; min-height: 28px; text-decoration: underline; text-decoration-color: #aab4c8; text-underline-offset: 3px; font-weight: 650; }
 button.link:hover { background: none; text-decoration-color: var(--ink); }
 :focus-visible { outline: 3px solid #3f7de0; outline-offset: 2px; }
@@ -64,10 +64,6 @@ input::placeholder { color: #69748f; }
 .quirk { border-left: 4px solid var(--lit); padding-left: 12px; }
 .seg { display: flex; background: var(--mist); border-radius: 8px; padding: 3px; }
 .seg button { flex: 1; min-height: 34px; padding: 6px 8px 4px; border-radius: 6px; background: none; }
-.resume { text-align: left; background: var(--lit); }
-.resume:hover { background: #ffc94d !important; }
-.resume span { display: flex; flex-direction: column; }
-.resume small { color: var(--ink); }
 
 /* ---------- where you are ---------- */
 .sign { background: var(--dusk); color: #fff; padding: 17px 20px 13px; border-bottom: 5px solid var(--lit); }
@@ -83,12 +79,12 @@ input::placeholder { color: #69748f; }
 .tabs { display: flex; padding: 8px 14px 0; gap: 4px; border-bottom: 1.5px solid var(--rule); }
 .tabs button { flex: 1; background: none; border-radius: 8px 8px 0 0; border-bottom: 3px solid transparent; margin-bottom: -1.5px; }
 .tabs [aria-selected=true] { border-bottom-color: var(--ink); }
-.coach { background: #fff0cc; border-radius: 8px; padding: 10px 13px 8px; }
 
 /* ---------- questions are tickets, holes are what they cost ---------- */
 .cat-radar { --k: var(--radar); } .cat-thermo { --k: var(--thermo); } .cat-whatif { --k: var(--whatif); } .cat-match { --k: var(--match); }
 .cat-measure { --k: var(--measure); } .cat-reach { --k: var(--reach); } .cat-tentacle { --k: var(--tentacle); } .cat-photo { --k: var(--photo); }
-.cat p { font-size: 13.5px; color: var(--soft); margin-bottom: 7px; }
+.cat { display: grid; grid-template-columns: 82px 1fr; gap: 8px; }
+.cat h3 { font-size: 13.5px; padding-top: 10px; }
 .tickets { display: flex; flex-wrap: wrap; gap: 6px; }
 .ticket { display: flex; align-items: center; gap: 9px; text-align: left; padding: 7px 13px 5px 15px; min-height: 38px; border-radius: 3px; font-size: 14px; line-height: 1.2;
   background: linear-gradient(90deg, var(--k) 6px, color-mix(in srgb, var(--k) 15%, #fff) 6px);
@@ -105,6 +101,9 @@ input::placeholder { color: #69748f; }
 .askbar p { font-weight: 700; font-size: 16px; line-height: 1.3; }
 .askbar .big { font-size: 20px; }
 .askbar .primary { flex: 1; }
+.primary .holes { margin-left: 4px; } .primary .holes i { background: var(--ink); box-shadow: none; }
+.more summary { cursor: pointer; font-weight: 700; font-size: 14px; padding: 4px 0; }
+.more[open] summary { margin-bottom: 6px; }
 .body .askbar { border: 0; border-left: 6px solid var(--k); padding: 6px 0 6px 14px; box-shadow: none; }
 .split { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 14px; }
 .split li { display: flex; align-items: center; gap: 6px; }
@@ -112,9 +111,6 @@ input::placeholder { color: #69748f; }
 
 /* ---------- travelling ---------- */
 .card { background: var(--mist); border-radius: 10px; padding: 14px 15px 12px; display: flex; flex-direction: column; gap: 10px; }
-.card.search { flex-direction: row; align-items: center; justify-content: space-between; }
-.card.search p { font-weight: 650; }
-.card.search button { white-space: nowrap; }
 .card button:not(.primary, .link, .play) { background: #fff; }
 .dest { display: flex; justify-content: space-between; gap: 12px; align-items: start; }
 .dest h3 { font-size: 19px; line-height: 1.2; }
@@ -129,7 +125,6 @@ input::placeholder { color: #69748f; }
 .line.k4 { background: var(--c, #1795ad); } .line.k0 { background: #22805f; }
 .line.walk { background: #fff; color: var(--ink); }
 .sign .line { display: inline-block; vertical-align: 1px; outline: 1px solid rgba(255, 255, 255, .4); }
-.find span { font-weight: 800; font-size: 15px; display: block; margin-bottom: 4px; }
 #found { display: flex; flex-direction: column; gap: 4px; }
 #found:empty { display: none; }
 .hit { text-align: left; }
@@ -202,6 +197,18 @@ dialog .shot.full { width: min(488px, calc(100vw - 84px)); }
 /* ---------- map pins ---------- */
 .pin-me { width: 22px; height: 22px; border-radius: 50%; background: var(--red); border: 4px solid #fff; box-shadow: 0 0 0 2px var(--ink), 0 4px 10px rgba(27, 36, 64, .5); z-index: 3; }
 .pin-hider { width: 26px; height: 26px; border-radius: 50% 50% 50% 0; background: var(--lit); border: 3px solid var(--ink); z-index: 2; }
+.pin-aim { width: 46px; height: 46px; pointer-events: none; }
+.pin-aim::before { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 5px solid var(--red); animation: aim 1s ease-in-out infinite alternate; }
+@keyframes aim { from { transform: scale(.75); } }
+
+/* ---------- tutorial ---------- */
+#tip { position: fixed; z-index: 4; left: 416px; top: 104px; width: 300px; background: var(--paper); border: 3px solid var(--red); border-radius: 12px; padding: 14px 16px 10px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 10px 30px -10px rgba(27, 36, 64, .6); }
+#tip p { font-size: 18px; font-weight: 750; line-height: 1.3; }
+#tip .link { margin-left: auto; font-size: 13.5px; }
+.aim { outline: 4px solid var(--red) !important; outline-offset: 2px; animation: ring .8s ease-in-out infinite alternate; }
+.ticket.aim { outline-offset: -4px; }
+@keyframes ring { from { outline-color: #c91f3855; } }
+
 .maplibregl-ctrl-attrib { font: 500 11px Overpass, sans-serif; }
 
 @media (max-width: 759px) {
@@ -216,6 +223,7 @@ dialog .shot.full { width: min(488px, calc(100vw - 84px)); }
   #day { width: 74px; }
   #hud .tools button { padding-inline: 6px; min-height: 40px; }
   #toasts { left: 16px; right: 16px; bottom: auto; top: 78px; width: auto; }
+  #tip { left: 8px; right: 8px; width: auto; top: calc(78px + env(safe-area-inset-top)); padding: 10px 14px 6px; } #tip p { font-size: 16px; }
   .askbar { padding: 10px 18px 12px; gap: 7px; }
   .maplibregl-ctrl-bottom-right { bottom: 54dvh; }
 }
