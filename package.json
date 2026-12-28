@@ -1,0 +1,10 @@
+{
+  "name": "stationary",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "python3 -m http.server 8417",
+    "test": "node --test test/*.test.mjs",
+    "balance": "node test/balance.mjs"
+  }
+}

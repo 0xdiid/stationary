@@ -1,0 +1,7 @@
+pipeline/raw/
+pipeline/cache/
+pipeline/.venv/
+node_modules/
+.DS_Store
+data/gb.json
+data/gb/
