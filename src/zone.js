@@ -38,6 +38,10 @@ export class Zone {
     this.log = []
     this.look()
   }
+  /** What a saved game needs to carry on. The streets are reloaded. */
+  save() { const { me, mark, path, minutes, log, found } = this; return { me, mark, path, minutes, log, found, cand: this.ids().filter((i) => this.cand[i]) } }
+  restore({ cand, ...rest }) { Object.assign(this, rest); this.cand.fill(0); for (const i of cand) this.cand[i] = 1; return this }
+
   ids() { return Array.from({ length: this.n }, (_, i) => i) }
   d(a, b) { return Math.hypot(this.x[a] - this.x[b], this.y[a] - this.y[b]) }
   closest(x, y) { let b = 0, bd = 1e9; for (let i = 0; i < this.n; i++) { const q = Math.hypot(this.x[i] - x, this.y[i] - y); if (q < bd) { bd = q; b = i } } return b }

@@ -5,6 +5,7 @@ import { Zone, CLUES } from './zone.js'
 import { botDecide, botStep, zoneStep } from './bot.js'
 import { Board, SPLIT, DUSK } from './map.js'
 import { TUTORIAL, STEPS, stepOf } from './tutorial.js'
+import { dayNumber, minutesLeft, dailyGame, streak } from './daily.js'
 
 const $ = (q) => document.querySelector(q)
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
@@ -40,7 +41,7 @@ async function openWorld(id) {
 
 // ---------- starting a game ----------
 
-const today = () => new Date().toLocaleDateString('en-CA')
+const days = () => store.get('days', {})
 const newSeed = () => Math.random().toString(36).slice(2, 8)
 
 const guided = () => !!S.g && !!S.opts?.tutorial
@@ -48,16 +49,17 @@ async function tutorial() {
   const w = await openWorld(TUTORIAL.map)
   if (w) start({ ...TUTORIAL, hider: w.net.names.indexOf(TUTORIAL.station) }); else render()
 }
-async function start({ map, level, seed, hider, spot, daily, challenge, tutorial }) {
+async function start({ map, level, seed, hider, spot, daily, par, challenge, tutorial }) {
   const w = await openWorld(map)
   if (!w) return render()
-  S.opts = { map, level, seed, hider: hider ?? null, spot: spot ?? null, daily, challenge, tutorial }
+  S.opts = { map, level, seed, hider: hider ?? null, spot: spot ?? null, daily, par, challenge, tutorial }
   enter(new Game(w, S.opts))
+  save()
   chime([392, 523, 659])
 }
-function enter(g) {
+function enter(g, zoneSave = null) {
   resetBoard()
-  Object.assign(S, { g, screen: g.human ? 'watch' : 'play', sel: -1, q: null, target: undefined, future: null, drawer: null, clue: null, pick: null, run: g.human, hold: false, z: null, par: null, started: false, shown: null })
+  Object.assign(S, { g, screen: g.human ? 'watch' : 'play', sel: -1, q: null, target: undefined, future: null, drawer: null, clue: null, pick: null, run: g.human, hold: false, z: null, zoneSave, par: null, started: false, shown: null })
   board.dusk(g.cand, null)
   drawAll()
   render()
@@ -65,36 +67,41 @@ function enter(g) {
   if (g.phase === 'zone') enterZone()
 }
 function resetBoard() { board.clearMarkers(); board.tint(null); board.hint(null); board.zone(null); board.detail(false); board.set({ trail: [], plan: [] }) }
-function goHome() {
+function goHome(free = false) {
   save()
   if (guided()) store.set('taught', true)
   resetBoard()
-  Object.assign(S, { screen: 'home', g: null, z: null, run: false, busy: null, q: null, sel: -1, drawer: null, pick: null })
+  Object.assign(S, { screen: 'home', free, g: null, z: null, run: false, busy: null, q: null, sel: -1, drawer: null, pick: null })
   history.replaceState(null, '', location.pathname)
   render()
   showMap()
 }
+/** The first screen is the daily game unless the player asks for free play or follows a friend's link. */
+const homeMap = () => (S.free || S.invite ? S.map : dailyGame(dayNumber()).map)
 /** Light up the chosen map behind the first screen. */
 async function showMap() {
-  const id = S.map
+  const id = homeMap()
   board.peek(MAPS[id])
   const w = await loadWorld(id).catch(() => null)
   await board.ready
-  if (!w || S.screen !== 'home' || S.busy || S.map !== id) return
+  if (!w || S.screen !== 'home' || S.busy || homeMap() !== id) return
   if (board.net !== w.net) board.load(w.net)
   S.w = w
   hideMarks()
   board.fitStations(w.hideable)
 }
-function save() { if (S.g && !guided() && S.screen !== 'over' && S.g.phase !== 'over') store.set('save', { game: S.g.save(), opts: S.opts }) }
-async function resume() {
-  const s = store.get('save')
+/** The daily game has its own slot, so free play cannot overwrite it. */
+const slot = (o) => (typeof o.daily === 'number' ? 'dailysave' : 'save')
+function save() { if (S.g && !guided() && S.screen !== 'over' && S.g.phase !== 'over') store.set(slot(S.opts), { game: S.g.save(), zone: S.z ? S.z.save() : S.zoneSave, opts: S.opts }) }
+const dailySave = (n) => { const s = store.get('dailysave'); return s?.opts.daily === n ? s : null }
+async function resume(key = 'save') {
+  const s = store.get(key)
   const w = s && await openWorld(s.game.map)
   if (!w) return render()
-  if (w.d.date !== s.game.date || w.net.n <= s.game.hider) { store.del('save'); toast('Saved game expired', 'The timetable changed.'); return render() }
+  if (w.d.date !== s.game.date || w.net.n <= s.game.hider) { store.del(key); toast('Saved game expired', 'The timetable changed.'); return render() }
   S.opts = s.opts
-  S.map = s.game.map
-  enter(Game.restore(w, s.game))
+  if (key === 'save') { S.map = s.game.map; S.opts.daily = undefined }
+  enter(Game.restore(w, s.game), s.zone)
 }
 
 const pack = (seed, hider, spot) => ((hider * 4096 + spot) ^ (hash('link' + seed) >>> 4)).toString(36)
@@ -107,6 +114,7 @@ async function openLink() {
   if (!w) return false
   const zd = w.hideable.includes(hider) && await zoneData(map, hider).catch(() => null)
   if (!zd || spot >= zd.n.length / 2) { toast('Broken link', 'Ask for a new one.', 'bad'); return false }
+  save()
   S.map = map
   S.screen = 'home'
   S.invite = { map, level, seed, hider, spot, challenge: true }
@@ -438,7 +446,7 @@ function roll(n) {
 
 function plate() {
   const g = S.g, w = S.w
-  if (S.screen === 'home') return `<h1>Stationary</h1><p>${S.invite ? `A friend is hiding in ${esc(MAPS[S.invite.map].name)}.` : esc(MAPS[S.map].quirk.text)}</p>`
+  if (S.screen === 'home') return `<h1>Stationary</h1><p>${S.invite ? `A friend is hiding in ${esc(MAPS[S.invite.map].name)}.` : S.free ? esc(MAPS[S.map].quirk.text) : 'A new hider every day. Find them by train.'}</p>`
   if (S.screen === 'hide') return '<h1>Pick a lit station</h1>'
   if (S.screen === 'spot') return `<h1>Pick a corner</h1><p>${esc(w.net.names[S.sel])}, ${spotName(S.z)}</p>`
   if (S.screen === 'over') return overPlate()
@@ -464,13 +472,20 @@ function curses(g, cls = 'bad') {
 
 function homeTray() {
   if (S.invite) return { key: 'invite', html: `<div class="row">${btn('invite', 'Find them', 'primary big')}${btn('noinvite', 'Not now', 'big')}</div>${btn('tutorial', 'Tutorial', 'link')}` }
-  const saved = store.get('save'), best = store.get('best', {}), daily = store.get('daily', {})[today() + S.map], taught = store.get('taught', false)
-  return { key: '', html: `
-    ${taught ? '' : btn('tutorial', 'Learn to play in 1 minute', 'primary big')}
+  if (!S.free) return dailyTray()
+  const saved = store.get('save'), best = store.get('best', {})
+  return { key: 'free', html: `
     <div class="maps" role="radiogroup" aria-label="Map">${Object.entries(MAPS).map(([k, x]) => `<button type="button" role="radio" aria-checked="${k === S.map}" data-act="map" data-id="${k}"><b>${x.name}</b><small>${best[k + S.level] ? `Best ${dur(best[k + S.level])}` : x.size}</small></button>`).join('')}</div>
     <div class="row start"><div class="seg" role="radiogroup" aria-label="Difficulty">${Object.entries(LEVELS).map(([k, x]) => `<button type="button" role="radio" aria-checked="${k === S.level}" title="${x[1]}" data-act="level" data-id="${k}">${x[0]}</button>`).join('')}</div>
-    ${btn('seek', 'Seek', taught ? 'primary big' : 'big')}${btn('hide', 'Hide', 'big')}</div>
-    <div class="row links">${saved ? btn('resume', `Resume ${esc(MAPS[saved.game.map]?.name || '')}`, 'link') : ''}${btn('daily', daily ? `Daily: ${dur(daily)}` : 'Daily game', 'link')}${taught ? btn('tutorial', 'Tutorial', 'link') : ''}</div>` }
+    ${btn('seek', 'Seek', 'primary big')}${btn('hide', 'Hide', 'big')}</div>
+    <div class="row links">${saved ? btn('resume', `Resume ${esc(MAPS[saved.game.map]?.name || '')}`, 'link') : ''}${btn('today', 'Daily game', 'link')}${btn('tutorial', 'Tutorial', 'link')}</div>` }
+}
+const nextUp = (n) => (n === dayNumber() ? `<small>Next game in ${dur(minutesLeft())}</small>` : '')
+function dailyTray() {
+  const n = dayNumber(), d = days(), done = d[n], run = streak(d, n), taught = store.get('taught', false)
+  const head = `<div class="row"><h2>${MAPS[homeMap()].name}</h2><small>Daily game ${n}${run > 1 ? `, ${run} days in a row` : ''}</small></div>`
+  if (done) return { key: 'done', html: `${head}<div class="row"><p class="ask">${done.found ? `Found in ${dur(done.score)}` : 'The hider got away'}</p>${nextUp(n)}</div><div class="row">${btn('share', 'Share', 'primary big')}${btn('free', 'Free play', 'big')}</div>` }
+  return { key: 'daily', html: `${head}<div class="row">${btn('daily', dailySave(n) ? 'Continue' : 'Play', 'primary big')}${taught ? '' : btn('tutorial', 'Learn in 1 minute', 'big')}</div><div class="row links">${btn('free', 'Free play', 'link')}${taught ? btn('tutorial', 'Tutorial', 'link') : ''}</div>` }
 }
 
 function playTray() {
@@ -658,8 +673,9 @@ async function enterZone() {
   board.handle(null)
   save()
   let d
-  try { d = await zoneData(g.w.d.id, g.hider) } catch { toast('The streets did not load', 'Check your connection, then resume.', 'bad'); return goHome() }
+  try { d = await zoneData(g.w.d.id, g.hider) } catch { toast('The streets did not load', 'Check your connection, then resume.', 'bad'); return goHome(S.free) }
   S.z = new Zone(d, { seed: g.seed, spot: g.spot })
+  if (S.zoneSave) S.z.restore(S.zoneSave)
   S.screen = 'zone'
   board.detail(true)
   board.tint(null); board.hint(null)
@@ -669,6 +685,8 @@ async function enterZone() {
   board.onPoint = g.human ? () => {} : walkTo
   render()
   board.fit([ll(-410, -410), ll(410, 410)], 17)
+  if (S.z.found) return caught()
+  save()
   if (g.human) botZone()
 }
 function drawZone() {
@@ -697,6 +715,7 @@ async function walkTo(lngLat) {
   }
   S.walking = false
   if (z.found) return caught()
+  save()
   render()
 }
 function caught() {
@@ -730,6 +749,7 @@ function askClue() {
   chime([523, 659])
   drawZone()
   render()
+  save()
 }
 function spotPhoto(g, z) { const [lo, la] = board.zoneLL(g.hider)(z.x[z.spot], z.y[z.spot]), a = g.cfg.aerial; return aerial(la, lo, a, a.z + a.close, a.close ? 1 : 3) }
 
@@ -742,11 +762,18 @@ function verdict(score, par) {
 async function over() {
   const g = S.g
   S.run = false
-  if (guided()) store.set('taught', true); else store.del('save')
+  if (guided()) store.set('taught', true); else store.del(slot(S.opts))
   board.onPoint = null
   Object.assign(S, { screen: 'over', q: null, clue: null, future: null, sel: -1, drawer: null })
   board.handle(null); board.hint(null); board.tint(null)
   if (!S.z) { drawAll(); board.marker('hider', 'hider', g.net.lat[g.hider], g.net.lon[g.hider]) }
+  const n = !guided() && S.opts.daily
+  if (n) { // the first finish is the one that counts
+    S.par = { found: true, score: S.opts.par }
+    const d = days()
+    d[n] ??= { map: g.w.d.id, found: g.found, score: g.score, text: shareText(g) }
+    store.set('days', d)
+  }
   chime(g.found !== g.human ? [523, 659, 784, 1047] : [392, 330, 262])
   render()
   if (!S.z) board.fitStations([g.hider, ...g.trail.map((t) => t.s).filter((s) => s >= 0)])
@@ -755,8 +782,8 @@ async function over() {
   if (g.found) {
     const b = store.get('best', {}), k = g.w.d.id + g.level
     if (!S.opts.challenge && !(b[k] <= g.score)) { b[k] = g.score; store.set('best', b) }
-    if (S.opts.daily) { const d = store.get('daily', {}); d[today() + g.w.d.id] ??= g.score; store.set('daily', d) }
   }
+  if (n) return
   // Par: the computer seeker plays the same hider with the same deck.
   await new Promise((r) => setTimeout(r, 60))
   const p = new Game(g.w, S.opts)
@@ -778,14 +805,23 @@ function overPlate() {
 function overTray() {
   if (guided()) return { key: 'taught', html: `<p class="ask">Your time is the clock plus the hider’s bonus cards. Lowest wins.</p>${btn('home', 'Play', 'primary big')}` }
   const g = S.g, p = S.par, cell = (k, v) => `<div><dt>${k}</dt><dd>${v}</dd></div>`
+  const n = S.opts.daily
   return { key: '', html: `<dl class="sum">${cell('Clock', dur((g.ended - g.cfg.seekAt) / 60))}${cell('Cards', `+${dur(g.bonus)}`)}${g.human ? '' : cell('Computer', p ? (p.found ? dur(p.score) : 'Never') : '…')}${!g.human && g.found && p ? `<div class="medal">${p.found ? verdict(g.score, p.score) : 'Gold'}</div>` : ''}</dl>
-    <div class="row">${btn('again', g.human ? 'Hide again' : 'New hider', 'primary big')}${btn('home', 'Maps', 'big')}</div>
-    <div class="row links">${btn('share', 'Share', 'link')}${g.human || S.opts.challenge || !S.z || g.moved ? '' : btn('dare', 'Challenge a friend', 'link')}${btn('drawer', 'Replay', 'link', 'data-id="log"')}</div>` }
+    <div class="row">${n ? `${btn('share', 'Share', 'primary big')}${btn('free', 'Free play', 'big')}` : `${btn('again', g.human ? 'Hide again' : 'New hider', 'primary big')}${btn('home', 'Maps', 'big')}`}</div>
+    <div class="row links">${n ? nextUp(n) : btn('share', 'Share', 'link')}${n || g.human || S.opts.challenge || !S.z || g.moved ? '' : btn('dare', 'Challenge a friend', 'link')}${btn('drawer', 'Replay', 'link', 'data-id="log"')}</div>` }
 }
 const spotName = (z) => { const c = z.adj[z.spot].map((e) => z.names[e[2]]).filter(Boolean)[0]; return c ? `on ${esc(c)}` : `next to: ${esc(z.nextTo(z.spot))}` }
 function shareText(g) {
   const w = 12, a = g.log.filter((e) => e.kind === 'answer' && e.after < e.before), bar = a.slice(0, w).map((e) => (e.after / e.before < 0.3 ? '🟨' : e.after / e.before < 0.65 ? '🟦' : '⬛')).join('')
-  return `Stationary, ${g.cfg.name}${S.opts.daily ? ` ${today()}` : ''}\n${g.found ? `Found in ${dur(g.score)}` : 'The hider got away'}${S.par?.found ? ` (computer: ${dur(S.par.score)})` : ''}\n${bar}`
+  const medal = g.found && !g.human && S.par?.found ? { Gold: '🥇 ', Silver: '🥈 ', Bronze: '🥉 ' }[verdict(g.score, S.par.score)] || '' : ''
+  return [`Stationary${S.opts.daily ? ` #${S.opts.daily}` : ''}, ${g.cfg.name}`, `${medal}${g.found ? `Found in ${dur(g.score)}` : 'The hider got away'}${S.par?.found ? ` (computer: ${dur(S.par.score)})` : ''}`, bar, location.origin + location.pathname].filter(Boolean).join('\n')
+}
+/** The phone's own share sheet where there is one, otherwise the clipboard. */
+async function share(text) {
+  if (navigator.share && matchMedia('(pointer: coarse)').matches) {
+    try { return await navigator.share({ text }) } catch (e) { if (e.name === 'AbortError') return }
+  }
+  copy(text, 'Result copied')
 }
 async function copy(text, ok) { try { await navigator.clipboard.writeText(text); toast(ok) } catch { dialog(`<h2>Copy this</h2><textarea readonly rows="4">${esc(text)}</textarea><div class="row">${btn('close', 'Close', 'primary')}</div>`) } }
 
@@ -864,13 +900,14 @@ const actions = {
   map(id) { S.map = id; store.set('map', id); render(); showMap() },
   level(id) { S.level = id; store.set('level', id); render() },
   seek() { start({ map: S.map, level: S.level, seed: newSeed() }) },
-  daily() { start({ map: S.map, level: 'normal', seed: 'daily' + today(), daily: true }) },
+  daily() { const n = dayNumber(); if (days()[n]) return render(); dailySave(n) ? resume('dailysave') : start(dailyGame(n)) },
+  free() { goHome(true) }, today() { goHome() },
   invite() { const i = S.invite; S.invite = null; start(i) },
   noinvite() { S.invite = null; goHome() },
-  resume, tutorial, begin() { S.started = true; render() }, home: goHome, hide() { board.onPoint = null; setupHide() }, spot: setupSpot, hidebot: hideFromBot,
+  resume() { resume() }, tutorial, begin() { S.started = true; render() }, home() { goHome(S.free) }, hide() { board.onPoint = null; setupHide() }, spot: setupSpot, hidebot: hideFromBot,
   hidefriend() { copy(link({ map: S.map, level: S.level, seed: newSeed(), hider: S.sel, spot: S.spot }), 'Link copied') },
   again() { S.g.human ? setupHide() : start({ map: S.map, level: S.g.level, seed: newSeed() }) },
-  share() { copy(shareText(S.g), 'Result copied') },
+  share() { share(S.g ? days()[S.opts.daily]?.text ?? shareText(S.g) : days()[dayNumber()].text) },
   dare() { copy(link({ map: S.g.w.d.id, level: S.g.level, seed: S.g.seed, hider: S.g.hider, spot: S.z.spot }), 'Link copied') },
   help() { S.wasRunning = S.run; S.run = false; dialog(`${RULES}<div class="row">${btn('close', 'Close', 'primary')}${btn('mute', store.get('mute', false) ? 'Sound on' : 'Sound off')}</div>`) },
   close() { $('#dialog').close() },
@@ -937,6 +974,14 @@ document.addEventListener('pointerover', (e) => {
 $('#dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close() })
 $('#dialog').addEventListener('close', () => { if (S.wasRunning) S.run = true; S.wasRunning = false })
 addEventListener('pagehide', save)
+document.addEventListener('visibilitychange', () => { if (document.hidden) save() })
+// Keep the countdown honest, and turn the page at midnight.
+let shownDay = dayNumber()
+setInterval(() => {
+  if (S.screen !== 'home' || S.free || S.invite || S.busy) return
+  render()
+  if (shownDay !== dayNumber()) { shownDay = dayNumber(); showMap() }
+}, 20000)
 addEventListener('hashchange', openLink)
 board.onStation = select
 board.onTap = tapMap

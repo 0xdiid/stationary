@@ -4,8 +4,11 @@
 
 Hide and seek on real train timetables, in the browser. Someone is hiding at a station. You ask questions, ride real trains, and track them down on foot.
 
+There is one new game a day, the same for everyone, and your first finish counts. Free play has every map, hiding, and links to challenge a friend.
+
     npm start        # then open http://localhost:8417
     npm test         # rules checked on every map you have
+    npm run daily    # rewrites the year of daily games; run it after changing rules or data
     npm run balance  # bot plays hundreds of games and prints how the rules hold up
 
 There is no build step and nothing to install. Any static host will serve it. The background map, photos and aerial imagery need an internet connection.
@@ -25,6 +28,7 @@ Great Britain is not in this repo or on the public site: its timetable licence d
 
 - `src/maps.js`: every tuning number (distances, clock, card values, costs). Change one, then run `npm run balance`.
 - `src/net.js`: timetable and routing. `src/game.js`: rules. `src/zone.js`: endgame. `src/bot.js`: computer seeker.
+- `src/daily.js`: which game belongs to which day. `src/days.js`: the generated schedule, each game already played by the computer.
 - `src/map.js`: map drawing. `src/main.js`: screens and input.
 - `pipeline/`: rebuilds `data/` from raw sources.
 

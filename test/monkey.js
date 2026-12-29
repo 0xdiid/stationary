@@ -5,12 +5,12 @@ export default async () => {
   const st = window.stationary, S = st.S, c = (q) => document.querySelector(q)?.click()
   navigator.clipboard.writeText = async () => {}
   const t0 = performance.now(); let k = 0
-  c('[data-act=home]'); await w(300)
+  c('[data-act=home]'); await w(300); c('[data-act=free]'); await w(300)
   const maps = [...document.querySelectorAll('[data-act=map]')].map((e) => e.dataset.id)
   while (performance.now() - t0 < 85000) {
     if (S.screen === 'home' || S.screen === 'over') {
       if (S.screen === 'over') { done.push(`${S.g.w.d.id} ${S.g.human ? 'hide' : 'seek'} ${S.g.found} ${S.g.score}`); await w(300) }
-      c('[data-act=home]'); await w(50); c(`[data-act=map][data-id=${maps[k % maps.length]}]`); c(`[data-act=level][data-id=${['normal', 'hard'][(k >> 2) % 2]}]`); await w(30)
+      c('[data-act=home]'); await w(50); c('[data-act=free]'); await w(50); c(`[data-act=map][data-id=${maps[k % maps.length]}]`); c(`[data-act=level][data-id=${['normal', 'hard'][(k >> 2) % 2]}]`); await w(30)
       if (k % 2) { c('[data-act=hide]'); for (let i = 0; i < 60 && S.screen !== 'hide'; i++) await w(50); const h = S.w.hideable; st.board.onStation(h[(Math.random() * h.length) | 0]); await w(30); c('[data-act=spot]'); await w(400); c('[data-act=hidebot]') } else c('[data-act=seek]')
       k++; for (let i = 0; i < 60 && !S.g; i++) await w(50); if (!S.g) errs.push('no game started ' + S.screen); S.speed = 8; await w(50); continue
     }

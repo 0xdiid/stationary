@@ -6,6 +6,8 @@ import { botStep, playOut } from '../src/bot.js'
 import { MAPS } from '../src/maps.js'
 import { TUTORIAL, STEPS, stepOf } from '../src/tutorial.js'
 import { world, zoneOf } from './world.mjs'
+import { DAYS } from '../src/days.js'
+import { ROTA, dayNumber, dailyGame, streak } from '../src/daily.js'
 
 for (const id of Object.keys(MAPS).filter((m) => fs.existsSync(new URL(`../data/${m}.json`, import.meta.url)))) {
   const w = world(id), { net, cfg } = w
@@ -108,4 +110,37 @@ test('the tutorial script plays out as written', () => {
   at(/first letter/); S.z.clue('street')
   assert.ok(S.z.count() < 15)
   at(/walk there/)
+})
+
+test('the daily game changes at local midnight and never runs out', () => {
+  assert.equal(dayNumber(new Date(2026, 11, 28, 23, 59)), 1)
+  assert.equal(dayNumber(new Date(2026, 11, 29, 0, 0)), 2)
+  assert.equal(dayNumber(new Date(2027, 11, 28, 12)), 366, 'clock changes do not skip a day')
+  assert.equal(dayNumber(new Date(2020, 0, 1)), 1)
+  assert.equal(DAYS.length % ROTA.length, 0)
+  assert.equal(dailyGame(DAYS.length + 5).seed, dailyGame(5).seed)
+  assert.equal(dailyGame(DAYS.length + 5).daily, DAYS.length + 5)
+})
+
+test('the daily schedule matches the rules and data. If not: npm run daily', () => {
+  const w = Object.fromEntries(ROTA.map((m) => [m, world(m)]))
+  for (let n = 1; n <= DAYS.length; n += 7) {
+    const d = dailyGame(n), g = playOut(new Game(w[d.map], d), {}, zoneOf)
+    assert.deepEqual([g.found, g.score], [true, d.par], `day ${n}`)
+  }
+})
+
+test('streaks count found days up to today or yesterday', () => {
+  const y = { found: true }, n = { found: false }
+  assert.equal(streak({ 3: y, 4: y, 5: y }, 5), 3)
+  assert.equal(streak({ 3: y, 4: y }, 5), 2)
+  assert.equal(streak({ 3: y }, 5), 0)
+  assert.equal(streak({ 4: y, 5: n }, 5), 0)
+})
+
+test('a saved street search keeps its clock and clues', () => {
+  const g = new Game(world('nyc'), { seed: 'zs' }), a = zoneOf(g)
+  a.clue('street'); a.step(a.adj[a.me][0][0])
+  const b = zoneOf(g).restore(JSON.parse(JSON.stringify(a.save())))
+  assert.deepEqual([b.minutes, b.me, b.count(), b.log], [a.minutes, a.me, a.count(), a.log])
 })
